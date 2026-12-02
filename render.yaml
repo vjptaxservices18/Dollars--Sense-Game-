@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: dollars-sense-game
+    runtime: docker
+    plan: starter
+    region: oregon
+    healthCheckPath: /healthz
+    disk:
+      name: game-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATABASE_PATH
+        value: /var/data/game.db
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false

@@ -1,0 +1,205 @@
+// Stripe webhook: automatic coin crediting for the public game.
+//
+// Flow:
+// 1. The shop's Buy buttons append ?client_reference_id=<playerKey> to
+//    Vonya's existing Stripe payment links (a one-line client change).
+//    Stripe stores that id on the checkout session.
+// 2. Stripe POSTs checkout.session.completed here. The signature is
+//    verified against STRIPE_WEBHOOK_SECRET (environment only — no
+//    secrets in code), the pack is identified from the amount paid
+//    (100 coins $1.99 / 550 $4.99 / 1,200 $9.99, no tax), and the
+//    game's OWN creditCoinPack action does the crediting — so the
+//    +50 first-purchase bonus and the VJP Rewards pack tier behave
+//    exactly as they do for a manual credit.
+// 3. Every processed event is recorded in stripe_events. A redelivery
+//    can never credit twice. A completed payment with no usable
+//    client_reference_id is recorded as "unmatched" so the owner can
+//    credit it by hand with scripts/credit.ts after checking the
+//    Stripe receipt — the same manual flow the game launched with.
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { Actions } from "./actions";
+import { makeCtx } from "./ctx";
+import { sqlite } from "./db";
+
+const WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET ?? "";
+// Optional: only used as a fallback to identify the pack from the
+// session's line items when the amount alone is ambiguous.
+const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY ?? "";
+
+export const PACK_BY_AMOUNT_CENTS: Record<number, string> = {
+  199: "pack100",
+  499: "pack550",
+  999: "pack1200",
+};
+
+// Price ids from Vonya's Stripe account (see game-state.md) — used by
+// the line-item fallback.
+const PACK_BY_PRICE_ID: Record<string, string> = {
+  price_1Ud9OnRYSeT9Uko1jeAOKsbO: "pack100",
+  price_1Ud9apRYSeT9Uko13cQTu5te: "pack550",
+  price_1Ud9eCRYSeT9Uko1rtDYE0tr: "pack1200",
+};
+
+export function verifyStripeSignature(
+  rawBody: string,
+  header: string | null,
+  secret: string,
+  toleranceSeconds = 300,
+): boolean {
+  if (!header || !secret) return false;
+  let timestamp = "";
+  const signatures: string[] = [];
+  for (const part of header.split(",")) {
+    const [k, v] = part.split("=", 2);
+    if (k === "t") timestamp = v ?? "";
+    if (k === "v1" && v) signatures.push(v);
+  }
+  if (!timestamp || signatures.length === 0) return false;
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!Number.isFinite(age) || age > toleranceSeconds) return false;
+  const expected = createHmac("sha256", secret)
+    .update(`${timestamp}.${rawBody}`)
+    .digest("hex");
+  const expectedBuf = Buffer.from(expected);
+  return signatures.some((sig) => {
+    const buf = Buffer.from(sig);
+    return buf.length === expectedBuf.length && timingSafeEqual(buf, expectedBuf);
+  });
+}
+
+interface StripeSession {
+  id?: string;
+  client_reference_id?: string | null;
+  payment_status?: string;
+  amount_total?: number | null;
+}
+
+async function packFromLineItems(sessionId: string): Promise<string | null> {
+  if (!STRIPE_SECRET_KEY) return null;
+  try {
+    const res = await fetch(
+      `https://api.stripe.com/v1/checkout/sessions/${sessionId}/line_items?limit=10`,
+      { headers: { Authorization: `Bearer ${STRIPE_SECRET_KEY}` } },
+    );
+    if (!res.ok) return null;
+    const body = (await res.json()) as {
+      data?: Array<{ price?: { id?: string } }>;
+    };
+    for (const item of body.data ?? []) {
+      const pack = item.price?.id ? PACK_BY_PRICE_ID[item.price.id] : undefined;
+      if (pack) return pack;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function eventAlreadyRecorded(eventId: string): boolean {
+  const row = sqlite
+    .query("SELECT status FROM stripe_events WHERE event_id = ?")
+    .get(eventId) as { status: string } | null;
+  return !!row && row.status !== "received";
+}
+
+function recordEvent(
+  eventId: string,
+  type: string,
+  session: StripeSession,
+  playerKey: string | null,
+  packKey: string | null,
+  status: string,
+) {
+  sqlite
+    .query(
+      `INSERT INTO stripe_events (event_id, type, session_id, player_key, pack_key, amount_total, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(event_id) DO UPDATE SET status = excluded.status, player_key = excluded.player_key, pack_key = excluded.pack_key`,
+    )
+    .run(
+      eventId,
+      type,
+      session.id ?? null,
+      playerKey,
+      packKey,
+      session.amount_total ?? null,
+      status,
+      Date.now(),
+    );
+}
+
+export interface WebhookOutcome {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+export async function handleStripeWebhook(
+  rawBody: string,
+  signatureHeader: string | null,
+): Promise<WebhookOutcome> {
+  if (!WEBHOOK_SECRET) {
+    return { status: 503, body: { error: "webhook secret not configured" } };
+  }
+  if (!verifyStripeSignature(rawBody, signatureHeader, WEBHOOK_SECRET)) {
+    return { status: 400, body: { error: "invalid signature" } };
+  }
+  let event: { id?: string; type?: string; data?: { object?: StripeSession } };
+  try {
+    event = JSON.parse(rawBody);
+  } catch {
+    return { status: 400, body: { error: "invalid json" } };
+  }
+  const eventId = event.id ?? "";
+  const type = event.type ?? "";
+  const session = event.data?.object ?? {};
+  if (!eventId) return { status: 400, body: { error: "missing event id" } };
+  if (eventAlreadyRecorded(eventId)) {
+    return { status: 200, body: { received: true, duplicate: true } };
+  }
+
+  const isCompleted =
+    type === "checkout.session.completed" ||
+    type === "checkout.session.async_payment_succeeded";
+  if (!isCompleted) {
+    recordEvent(eventId, type, session, null, null, "ignored");
+    return { status: 200, body: { received: true, ignored: type } };
+  }
+  if (type === "checkout.session.completed" && session.payment_status !== "paid") {
+    // Delayed payment methods complete later via
+    // checkout.session.async_payment_succeeded — nothing to credit yet.
+    recordEvent(eventId, type, session, null, null, "ignored");
+    return { status: 200, body: { received: true, awaitingPayment: true } };
+  }
+
+  const ref = session.client_reference_id;
+  const playerKey =
+    typeof ref === "string" && ref.length >= 8 && ref.length <= 64 ? ref : null;
+  let packKey =
+    session.amount_total != null
+      ? (PACK_BY_AMOUNT_CENTS[session.amount_total] ?? null)
+      : null;
+  if (!packKey && session.id) packKey = await packFromLineItems(session.id);
+
+  if (!playerKey || !packKey) {
+    recordEvent(eventId, type, session, playerKey, packKey, "unmatched");
+    console.warn(
+      `[stripe] unmatched payment: event=${eventId} session=${session.id} playerKey=${playerKey} pack=${packKey} amount=${session.amount_total}`,
+    );
+    return { status: 200, body: { received: true, unmatched: true } };
+  }
+
+  // Credit through the game's own action so every rule (pack size,
+  // +50 first-purchase bonus, VJP Rewards tier) matches the manual
+  // flow exactly. If this throws, no event row is written and Stripe
+  // will redeliver on our 500.
+  const result = await Actions.creditCoinPack.handler(makeCtx(), {
+    playerKey,
+    packKey: packKey as "pack100" | "pack550" | "pack1200",
+  });
+  recordEvent(eventId, type, session, playerKey, packKey, "credited");
+  console.log(
+    `[stripe] credited ${packKey} to player ${playerKey}: balance ${result.balance}`,
+  );
+  return { status: 200, body: { received: true, credited: packKey } };
+}

@@ -1,0 +1,181 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1795009054436,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795009054436,
+      "tag": "0002_game_tables_replace_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795012693088,
+      "tag": "0003_add_player_difficulty",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1795021038750,
+      "tag": "0004_add_vault_and_accessories",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1795059212595,
+      "tag": "0005_add_daily_streak_and_money_bag_support",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795107637224,
+      "tag": "0006_add_level2_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795122374944,
+      "tag": "0007_add_road_trip_bonus_flags",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795132329632,
+      "tag": "0008_add_car_color_and_background_theme",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1795137282823,
+      "tag": "0009_add_player_gifts",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1795194147587,
+      "tag": "0010_add_level3_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1795202029064,
+      "tag": "0011_add_player_zip_code",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1795211013672,
+      "tag": "0012_add_car_accessories_and_vault_covers",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1795269232855,
+      "tag": "0013_add_vault_transactions_and_garage",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1795272326338,
+      "tag": "0014_add_monthly_payment_to_garage_cars",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1795280732559,
+      "tag": "0015_add_level4_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1795280798667,
+      "tag": "0016_add_level4_run_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1795325065460,
+      "tag": "0017_add_player_career",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1795366805075,
+      "tag": "0018_add_level5_progress_and_run_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1795453450878,
+      "tag": "0019_add_level6_progress_houses_and_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1795540040253,
+      "tag": "0020_add_level7_progress_and_run_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1795587155272,
+      "tag": "0021_add_player_has_purchased_flag",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1795587155272,
+      "tag": "0022_add_vjp_rewards_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1795587517188,
+      "tag": "0023_add_pack_tier_and_reward_discount",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1795626571192,
+      "tag": "0024_add_level8_progress_and_run_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1795627284771,
+      "tag": "0025_add_notify_signups_table",
+      "breakpoints": true
+    }
+  ]
+}

@@ -1,0 +1,3381 @@
+// Actions for Dollars & Sense: The Game App.
+//
+// Server-side game state: one player profile per player key (coin wallet,
+// level progress, best scores), brain-pack unlocks, and owner-editable shop
+// settings (Stripe payment links + pack prices). Coin awards are computed
+// here from validated results so the wallet can't be inflated by the client
+// beyond the game's real reward schedule.
+
+import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
+import * as schema from "./schema";
+
+// ---- Shared catalog -------------------------------------------------------
+
+export const COIN_PACKS = [
+  { key: "pack100", coins: 100 },
+  { key: "pack550", coins: 550 },
+  { key: "pack1200", coins: 1200 },
+] as const;
+
+export const BRAIN_PACKS = [
+  {
+    key: "memory-plus",
+    name: "Memory Plus Pack",
+    blurb: "A bigger 12-pair Money Match board plus the Sequence Recall trainer.",
+  },
+  {
+    key: "money-math-pro",
+    name: "Money Math Pro Pack",
+    blurb: "Timed Coin Counter rounds, bigger amounts, and the Make-Change Challenge.",
+  },
+] as const;
+
+export const ACCESSORIES = [
+  { key: "cool-sunglasses", name: "Cool Sunglasses", cost: 75, blurb: "Classic dark shades for a cool-headed saver." },
+  { key: "trendy-cap", name: "Trendy Cap", cost: 100, blurb: "A sporty cap for everyday money moves." },
+  { key: "gold-necklace", name: "Gold $ Necklace", cost: 150, blurb: "A gold chain with a dollar-sign pendant." },
+  { key: "sparkle-trail", name: "Sparkle Coin Trail", cost: 200, blurb: "Sparkles trail behind Vonya as she plays." },
+  { key: "golden-crown", name: "Golden Crown", cost: 500, blurb: "For savers who rule their money." },
+  { key: "money-bag", name: "Money Bag", cost: 300, blurb: "Worth every coin — a helper in every level." },
+  { key: "gold-star-shades", name: "Gold Star Shades", cost: 0, blurb: "Exclusive star shades — only won by saving 500 in the Vault." },
+] as const;
+
+export type AccessoryKey = (typeof ACCESSORIES)[number]["key"];
+
+// ---- Level 4 careers ------------------------------------------------------
+// Selectable careers for Bill Buster: each career carries its own
+// paycheck (in cents), and the chosen career SETS the run's starting
+// paycheck on every difficulty. The stored `career` value is the
+// career key. The lowest paycheck ($2,400) still covers every
+// difficulty's must-pay bills plus the $35 credit-card minimum:
+// Beginner $1,926 + $35 = $1,961 (leaves $439), Intermediate
+// $2,126 + $35 = $2,161 (leaves $239), Advanced $2,172 + $35 =
+// $2,207 (leaves $193 — the tightest case).
+export const CAREERS = [
+  { key: "barista", name: "Barista", paycheck: 240000 },
+  { key: "retail-associate", name: "Retail Associate", paycheck: 250000 },
+  { key: "office-administrator", name: "Office Administrator", paycheck: 300000 },
+  { key: "teacher", name: "Teacher", paycheck: 320000 },
+  { key: "truck-driver", name: "Truck Driver", paycheck: 340000 },
+  { key: "ap-mechanic", name: "A&P Mechanic", paycheck: 360000 },
+  { key: "electrician", name: "Electrician", paycheck: 370000 },
+  { key: "nurse", name: "Nurse", paycheck: 390000 },
+  { key: "small-business-owner", name: "Small Business Owner", paycheck: 420000 },
+  { key: "software-developer", name: "Software Developer", paycheck: 460000 },
+] as const;
+
+export type CareerKey = (typeof CAREERS)[number]["key"];
+
+export const CAREER_KEYS = CAREERS.map((c) => c.key) as unknown as [
+  CareerKey,
+  ...CareerKey[],
+];
+
+export function isCareerKey(value: string | null): value is CareerKey {
+  return value != null && (CAREER_KEYS as readonly string[]).includes(value);
+}
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+// ---- Daily streak prizes --------------------------------------------------
+// Come back every day, collect a prize. Prizes cycle every 7 days:
+// Day 1 = 10, 2 = 15, 3 = 20, 4 = 25, 5 = 30, 6 = 40, 7 = 50, then the
+// cycle repeats at Day 1 values while the streak count keeps growing.
+// Missing a calendar day resets the streak to Day 1. Days are counted
+// in America/Los_Angeles (the game's home timezone).
+export const DAILY_PRIZES = [10, 15, 20, 25, 30, 40, 50] as const;
+
+function laDateString(d: Date): string {
+  // en-CA formats as YYYY-MM-DD.
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+}
+
+function todayLA(): string {
+  return laDateString(new Date());
+}
+
+function shiftDateStr(dateStr: string, deltaDays: number): string {
+  const [y = 1970, m = 1, dd = 1] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, dd));
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+function dailyInfoFor(player: { dailyStreak: number; dailyLastClaim: string | null }) {
+  const today = todayLA();
+  const yesterday = shiftDateStr(today, -1);
+  const last = player.dailyLastClaim;
+  const canClaim = last !== today;
+  // Effective streak: still alive if the last claim was today or yesterday.
+  const alive = last === today || last === yesterday;
+  const effectiveStreak = alive ? player.dailyStreak : 0;
+  // dailyNext* always describe the NEXT claim: today's if it's still
+  // claimable, tomorrow's (streak + 1) once today's is collected.
+  const nextStreak = canClaim ? (last === yesterday ? player.dailyStreak + 1 : 1) : player.dailyStreak + 1;
+  const cycleDay = ((Math.max(1, nextStreak) - 1) % 7) + 1;
+  const nextPrize = DAILY_PRIZES[cycleDay - 1] ?? 10;
+  return {
+    dailyStreak: effectiveStreak,
+    dailyCanClaim: canClaim,
+    dailyCycleDay: cycleDay,
+    dailyNextPrize: nextPrize,
+    dailyNextStreak: nextStreak,
+  };
+}
+
+const SETTING_DEFAULTS: Record<string, string> = {
+  stripe_pack100: "",
+  stripe_pack550: "",
+  stripe_pack1200: "",
+  price_pack100: "1.99",
+  price_pack550: "4.99",
+  price_pack1200: "9.99",
+  cost_memory_plus: "150",
+  cost_money_math_pro: "250",
+  cost_memory_plus_round: "10",
+  cost_money_math_pro_round: "10",
+};
+
+// ---- Helpers --------------------------------------------------------------
+
+type Db = ReturnType<Ctx["db"]>;
+
+async function ensureSettings(db: Db) {
+  const rows = await db.select().from(schema.settings);
+  const have = new Map(rows.map((r) => [r.key, r.value]));
+  const missing = Object.entries(SETTING_DEFAULTS).filter(([k]) => !have.has(k));
+  if (missing.length > 0) {
+    await db
+      .insert(schema.settings)
+      .values(missing.map(([key, value]) => ({ key, value })));
+    for (const [k, v] of missing) have.set(k, v);
+  }
+  return have;
+}
+
+async function getOrCreatePlayer(db: Db, playerKey: string) {
+  // Insert-or-ignore then read back: safe even if two first visits race.
+  await db
+    .insert(schema.players)
+    .values({ playerKey })
+    .onConflictDoNothing({ target: schema.players.playerKey });
+  const rows = await db
+    .select()
+    .from(schema.players)
+    .where(eq(schema.players.playerKey, playerKey))
+    .limit(1);
+  const row = rows[0];
+  if (!row) throw new Error("getOrCreatePlayer: player row missing after insert");
+  return row;
+}
+
+async function getAccessories(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.playerAccessories)
+    .where(eq(schema.playerAccessories.playerKey, playerKey));
+  return rows.map((r) => ({ key: r.accessoryKey, equipped: r.equipped === 1 }));
+}
+
+// Awards any Vault milestone prizes the current vault balance has earned
+// but not yet claimed. Each prize is earned ONCE (flag columns), so
+// deposit/withdraw cycling can never re-farm them. Returns prize keys
+// earned by this call: "milestone-250" | "milestone-500" | "milestone-1000".
+async function awardMilestones(
+  db: Db,
+  playerKey: string,
+): Promise<string[]> {
+  const rows = await db
+    .select()
+    .from(schema.players)
+    .where(eq(schema.players.playerKey, playerKey))
+    .limit(1);
+  const p = rows[0];
+  if (!p) return [];
+  const prizes: string[] = [];
+  const vault = p.vaultCoins;
+  if (vault >= 250 && p.vaultReached250 === 0) {
+    await db
+      .update(schema.players)
+      .set({
+        vaultReached250: 1,
+        coins: sql`${schema.players.coins} + 25`,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.players.playerKey, playerKey));
+    prizes.push("milestone-250");
+  }
+  if (vault >= 500 && p.vaultReached500 === 0) {
+    await db
+      .update(schema.players)
+      .set({ vaultReached500: 1, updatedAt: new Date() })
+      .where(eq(schema.players.playerKey, playerKey));
+    await db
+      .insert(schema.playerAccessories)
+      .values({ playerKey, accessoryKey: "gold-star-shades" })
+      .onConflictDoNothing();
+    prizes.push("milestone-500");
+  }
+  if (vault >= 1000 && p.vaultReached1000 === 0) {
+    await db
+      .update(schema.players)
+      .set({
+        vaultReached1000: 1,
+        hasLegacyBadge: 1,
+        coins: sql`${schema.players.coins} + 150`,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.players.playerKey, playerKey));
+    prizes.push("milestone-1000");
+  }
+  return prizes;
+}
+
+// Credits 5% Vault growth for each full week elapsed since the last
+// accrual (compounding per full week), then checks milestones — growth
+// alone can carry a saver over a milestone line. Returns the interest
+// credited by this call and any prizes it triggered.
+async function accrueVault(
+  db: Db,
+  playerKey: string,
+): Promise<{ interestEarned: number; prizes: string[] }> {
+  const rows = await db
+    .select()
+    .from(schema.players)
+    .where(eq(schema.players.playerKey, playerKey))
+    .limit(1);
+  const p = rows[0];
+  if (!p) return { interestEarned: 0, prizes: [] };
+  const now = new Date();
+  if (!p.vaultLastAccrual) {
+    await db
+      .update(schema.players)
+      .set({ vaultLastAccrual: now })
+      .where(eq(schema.players.playerKey, playerKey));
+    return { interestEarned: 0, prizes: [] };
+  }
+  const elapsed = now.getTime() - p.vaultLastAccrual.getTime();
+  const weeks = Math.floor(elapsed / WEEK_MS);
+  if (weeks <= 0 || p.vaultCoins <= 0) {
+    // Still check milestones in case a deposit landed between loads.
+    const prizes = await awardMilestones(db, playerKey);
+    return { interestEarned: 0, prizes };
+  }
+  let balance = p.vaultCoins;
+  for (let i = 0; i < weeks; i++) {
+    // 5% per week, rounded, with a 1-coin minimum so even small savers
+    // visibly grow — saving should always feel rewarding.
+    balance += Math.max(1, Math.round(balance * 0.05));
+  }
+  const interestEarned = balance - p.vaultCoins;
+  const newAccrual = new Date(p.vaultLastAccrual.getTime() + weeks * WEEK_MS);
+  await db
+    .update(schema.players)
+    .set({
+      vaultCoins: balance,
+      vaultLastAccrual: newAccrual,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.players.playerKey, playerKey));
+  await logVaultTransaction(db, playerKey, "Weekly savings growth", interestEarned);
+  const prizes = await awardMilestones(db, playerKey);
+  return { interestEarned, prizes };
+}
+
+// Gifts of giving: counts by kind from the player's earned gift rows.
+async function getGiftCounts(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.playerGifts)
+    .where(eq(schema.playerGifts.playerKey, playerKey));
+  const counts = { pie: 0, cookie: 0, cake: 0 };
+  for (const r of rows) counts[r.giftKey] += 1;
+  return counts;
+}
+
+// Records one Vault movement in the player's transaction history.
+// Called in the same handler (and only on the path) that actually
+// moves the coins, so the history can never disagree with the
+// balance: deposits +, withdrawals −, weekly growth +, Level 3 gap
+// payments − (labeled with the car they covered).
+async function logVaultTransaction(
+  db: Db,
+  playerKey: string,
+  label: string,
+  amount: number,
+): Promise<void> {
+  if (amount === 0) return;
+  await db.insert(schema.vaultTransactions).values({ playerKey, label, amount });
+}
+
+// The player's Vault history, newest first — what the Vault view's
+// activity list shows.
+async function getVaultTransactions(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.vaultTransactions)
+    .where(eq(schema.vaultTransactions.playerKey, playerKey))
+    .orderBy(desc(schema.vaultTransactions.id))
+    .limit(25);
+  return rows.map((r) => ({
+    label: r.label,
+    amount: r.amount,
+    createdAt: r.createdAt.toISOString(),
+  }));
+}
+
+// Your Garage: the cars the player has signed for in Level 3, newest
+// first, with their receipt totals — kept for a future trade-in.
+async function getGarageCars(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.playerCars)
+    .where(eq(schema.playerCars.playerKey, playerKey))
+    .orderBy(desc(schema.playerCars.id))
+    .limit(20);
+  return rows.map((r) => ({
+    carKey: r.carKey,
+    carName: r.carName,
+    sticker: r.sticker,
+    taxFees: r.taxFees,
+    insurance: r.insurance,
+    upkeep: r.upkeep,
+    upkeepLabel: r.upkeepLabel,
+    electric: r.electric === 1,
+    addonsTotal: r.addonsTotal,
+    downPayment: r.downPayment,
+    loanRate: r.loanRate,
+    interest: r.interest,
+    monthlyPayment: r.monthlyPayment,
+    vaultCoinsPaid: r.vaultCoinsPaid,
+    finalTotal: r.finalTotal,
+    points: r.points,
+    boughtAt: r.createdAt.toISOString(),
+  }));
+}
+
+// Your Home: the house the player signed for in Level 6, newest
+// first, with its receipt totals — kept for a future trade-in.
+async function getVaultHouses(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.playerHouses)
+    .where(eq(schema.playerHouses.playerKey, playerKey))
+    .orderBy(desc(schema.playerHouses.id))
+    .limit(20);
+  return rows.map((r) => ({
+    houseKey: r.houseKey,
+    houseName: r.houseName,
+    listPrice: r.listPrice,
+    price: r.price,
+    downPayment: r.downPayment,
+    closingCosts: r.closingCosts,
+    monthlyPayment: r.monthlyPayment,
+    addonsTotal: r.addonsTotal,
+    vaultCoinsPaid: r.vaultCoinsPaid,
+    trueCost: r.trueCost,
+    points: r.points,
+    boughtAt: r.createdAt.toISOString(),
+  }));
+}
+
+// VJP Rewards tax-prep discount tiers, in $5 steps by coin pack:
+// the $1.99 pack earns $10 off, $4.99 earns $15 off, $9.99 earns
+// $20 off. The tier is set by the LARGEST pack the player has
+// purchased (players.topPackKey) at the moment they claim; the
+// claimed row keeps the amount it was minted with.
+const PACK_DISCOUNTS: Record<string, number> = {
+  pack100: 10,
+  pack550: 15,
+  pack1200: 20,
+};
+
+function packRank(packKey: string | null | undefined): number {
+  if (!packKey) return -1;
+  return COIN_PACKS.findIndex((p) => p.key === packKey);
+}
+
+// The tax-prep discount the player's purchases have earned so far
+// (0 = no purchase yet, so no reward available).
+function rewardDiscountFor(topPackKey: string | null | undefined): number {
+  if (!topPackKey) return 0;
+  return PACK_DISCOUNTS[topPackKey] ?? 0;
+}
+
+// The player's claimed VJP Reward (real-world reward earned by
+// purchasing any coin package), or null when they haven't claimed
+// one yet.
+async function getVjpReward(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.vjpRewards)
+    .where(eq(schema.vjpRewards.playerKey, playerKey))
+    .limit(1);
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    rewardKey: r.rewardKey,
+    discount: r.discount,
+    code: r.code,
+    claimedAt: r.createdAt.toISOString(),
+  };
+}
+
+// The player's new-levels notify signup (email + when they signed
+// up), or null when they haven't signed up yet. One row per player.
+async function getNotifySignup(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.notifySignups)
+    .where(eq(schema.notifySignups.playerKey, playerKey))
+    .limit(1);
+  const r = rows[0];
+  if (!r) return null;
+  return { email: r.email, signedUpAt: r.createdAt.toISOString() };
+}
+
+// A short, office-friendly reward code: "VJP-" plus 8 characters
+// from an alphabet with no look-alikes (no 0/O, 1/I/L).
+function newRewardCode(): string {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let body = "";
+  for (const b of bytes) body += alphabet[b % alphabet.length] ?? "A";
+  return `VJP-${body.slice(0, 4)}-${body.slice(4)}`;
+}
+
+// Car accessories earned in Level 3's Bonus Reward: the owned keys.
+async function getCarAccessories(db: Db, playerKey: string): Promise<string[]> {
+  const rows = await db
+    .select()
+    .from(schema.playerCarAccessories)
+    .where(eq(schema.playerCarAccessories.playerKey, playerKey));
+  return rows.map((r) => r.accessoryKey);
+}
+
+async function getUnlockKeys(db: Db, playerKey: string): Promise<string[]> {
+  const rows = await db
+    .select()
+    .from(schema.unlocks)
+    .where(eq(schema.unlocks.playerKey, playerKey));
+  return rows.map((r) => r.packKey);
+}
+
+function shopFromSettings(have: Map<string, string>) {
+  const num = (k: string, fallback: number) => {
+    const v = Number(have.get(k));
+    return Number.isFinite(v) && v >= 0 ? v : fallback;
+  };
+  return {
+    coinPacks: COIN_PACKS.map((p) => ({
+      key: p.key,
+      coins: p.coins,
+      price: num(`price_${p.key}`, 0),
+      stripeUrl: have.get(`stripe_${p.key}`) ?? "",
+    })),
+    brainPacks: BRAIN_PACKS.map((p) => ({
+      key: p.key,
+      name: p.name,
+      blurb: p.blurb,
+      cost: Math.round(num(`cost_${p.key.replace(/-/g, "_")}`, 0)),
+    })),
+    proRoundCosts: {
+      memoryPlus: Math.round(num("cost_memory_plus_round", 10)),
+      moneyMathPro: Math.round(num("cost_money_math_pro_round", 10)),
+    },
+    accessories: ACCESSORIES.map((a) => ({
+      key: a.key,
+      name: a.name,
+      blurb: a.blurb,
+      cost: a.cost,
+      milestoneOnly: a.key === "gold-star-shades",
+    })),
+  };
+}
+
+const playerShape = z.object({
+  displayName: z.string(),
+  difficulty: z.enum(["beginner", "intermediate", "advanced"]),
+  carColor: z.enum(["gold", "red", "blue", "green", "purple", "pink"]),
+  bgTheme: z.enum(["midnight", "ocean", "forest", "sunset", "grape", "rose"]),
+  zipCode: z.string().nullable(),
+  career: z.string().nullable(),
+  coins: z.number(),
+  hasPurchased: z.boolean(),
+  level1Best: z.number(),
+  level1Wins: z.number(),
+  level2Best: z.number(),
+  level2Wins: z.number(),
+  level3Best: z.number(),
+  level3Wins: z.number(),
+  level4Best: z.number(),
+  level4Wins: z.number(),
+  level5Best: z.number(),
+  level5Wins: z.number(),
+  level6Best: z.number(),
+  level6Wins: z.number(),
+  level7Best: z.number(),
+  level7Wins: z.number(),
+  level8Best: z.number(),
+  level8Wins: z.number(),
+  roadBonusLevel1: z.boolean(),
+  roadBonusLevel2: z.boolean(),
+  roadBonusLevel3: z.boolean(),
+  roadBonusLevel4: z.boolean(),
+  roadBonusLevel5: z.boolean(),
+  roadBonusLevel6: z.boolean(),
+  roadBonusLevel7: z.boolean(),
+  roadBonusLevel8: z.boolean(),
+  memoryBestMoves: z.number().nullable(),
+  coinDrillBest: z.number(),
+  unlockedPacks: z.array(z.string()),
+  vaultCoins: z.number(),
+  vaultInterestEarned: z.number(),
+  vaultPrizesEarned: z.array(z.string()),
+  vaultReached250: z.boolean(),
+  vaultReached500: z.boolean(),
+  vaultReached1000: z.boolean(),
+  hasLegacyBadge: z.boolean(),
+  dailyStreak: z.number(),
+  dailyCanClaim: z.boolean(),
+  dailyCycleDay: z.number(),
+  dailyNextPrize: z.number(),
+  dailyNextStreak: z.number(),
+  accessories: z.array(z.object({ key: z.string(), equipped: z.boolean() })),
+  gifts: z.object({ pie: z.number(), cookie: z.number(), cake: z.number() }),
+  carAccessories: z.array(z.string()),
+  vaultTransactions: z.array(
+    z.object({ label: z.string(), amount: z.number(), createdAt: z.string() }),
+  ),
+  garageCars: z.array(
+    z.object({
+      carKey: z.string(),
+      carName: z.string(),
+      sticker: z.number(),
+      taxFees: z.number(),
+      insurance: z.number(),
+      upkeep: z.number(),
+      upkeepLabel: z.string(),
+      electric: z.boolean(),
+      addonsTotal: z.number(),
+      downPayment: z.number(),
+      loanRate: z.number().nullable(),
+      interest: z.number(),
+      monthlyPayment: z.number(),
+      vaultCoinsPaid: z.number(),
+      finalTotal: z.number(),
+      points: z.number(),
+      boughtAt: z.string(),
+    }),
+  ),
+  vaultHouses: z.array(
+    z.object({
+      houseKey: z.string(),
+      houseName: z.string(),
+      listPrice: z.number(),
+      price: z.number(),
+      downPayment: z.number(),
+      closingCosts: z.number(),
+      monthlyPayment: z.number(),
+      addonsTotal: z.number(),
+      vaultCoinsPaid: z.number(),
+      trueCost: z.number(),
+      points: z.number(),
+      boughtAt: z.string(),
+    }),
+  ),
+  // The player's new-levels notify signup, or null when they haven't
+  // signed up to be emailed about the January 2027 levels yet.
+  notifySignup: z
+    .object({ email: z.string(), signedUpAt: z.string() })
+    .nullable(),
+  // The tax-prep discount the player's largest purchased pack has
+  // earned toward a VJP Reward claim (10 / 15 / 20; 0 = no purchase
+  // yet). Steps up when a bigger pack is credited, until claimed.
+  vjpRewardDiscount: z.number(),
+  vjpReward: z
+    .object({
+      rewardKey: z.enum(["tax-10-off", "free-consultation"]),
+      discount: z.number().nullable(),
+      code: z.string(),
+      claimedAt: z.string(),
+    })
+    .nullable(),
+});
+
+const shopShape = z.object({
+  coinPacks: z.array(
+    z.object({
+      key: z.string(),
+      coins: z.number(),
+      price: z.number(),
+      stripeUrl: z.string(),
+    }),
+  ),
+  brainPacks: z.array(
+    z.object({
+      key: z.string(),
+      name: z.string(),
+      blurb: z.string(),
+      cost: z.number(),
+    }),
+  ),
+  proRoundCosts: z.object({
+    memoryPlus: z.number(),
+    moneyMathPro: z.number(),
+  }),
+  accessories: z.array(
+    z.object({
+      key: z.string(),
+      name: z.string(),
+      blurb: z.string(),
+      cost: z.number(),
+      milestoneOnly: z.boolean(),
+    }),
+  ),
+});
+
+const notifySignupResponse = z.object({ email: z.string() });
+
+const stateResponse = z.object({ player: playerShape, shop: shopShape });
+
+// ---- Actions ---------------------------------------------------------------
+
+export const Actions = {
+  getState: defineAction({
+    description:
+      "Loads (creating on first visit) the player profile, coin wallet, unlocks, and the shop catalog with owner-configured prices and Stripe links.",
+    request: z.object({ playerKey: z.string().min(8).max(64) }),
+    response: stateResponse,
+    async handler(ctx, args): Promise<z.infer<typeof stateResponse>> {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      // The Vault grows while you're away: credit weekly 5% growth (and
+      // any milestone prizes it triggers) before reading the profile back.
+      const accrual = await accrueVault(db, args.playerKey);
+      const [player, have] = await Promise.all([
+        getOrCreatePlayer(db, args.playerKey),
+        ensureSettings(db),
+      ]);
+      const unlockedPacks = await getUnlockKeys(db, args.playerKey);
+      const accessories = await getAccessories(db, args.playerKey);
+      const gifts = await getGiftCounts(db, args.playerKey);
+      const carAccessories = await getCarAccessories(db, args.playerKey);
+      const vaultTransactions = await getVaultTransactions(db, args.playerKey);
+      const garageCars = await getGarageCars(db, args.playerKey);
+      const vaultHouses = await getVaultHouses(db, args.playerKey);
+      const vjpReward = await getVjpReward(db, args.playerKey);
+      const notifySignup = await getNotifySignup(db, args.playerKey);
+      const daily = dailyInfoFor(player);
+      // Gold Star Shades perk (while equipped): +5 coins on every
+      // daily streak prize — the next-prize preview includes it so
+      // the Collect button promises exactly what the claim pays.
+      const starShadesOn = accessories.some(
+        (a) => a.key === "gold-star-shades" && a.equipped,
+      );
+      return {
+        player: {
+          displayName: player.displayName,
+          difficulty: player.difficulty,
+          carColor: player.carColor,
+          bgTheme: player.bgTheme,
+          zipCode: player.zipCode,
+          // Legacy free-text careers (from the short-lived typed
+          // career cover) are not selectable career keys — they read
+          // back as no career chosen, and the cover's picker (which
+          // defaults to the first career) replaces them on the next
+          // pick.
+          career: isCareerKey(player.career) ? player.career : null,
+          coins: player.coins,
+          hasPurchased: player.hasPurchased === 1,
+          level1Best: player.level1Best,
+          level1Wins: player.level1Wins,
+          level2Best: player.level2Best,
+          level2Wins: player.level2Wins,
+          level3Best: player.level3Best,
+          level3Wins: player.level3Wins,
+          level4Best: player.level4Best,
+          level4Wins: player.level4Wins,
+          level5Best: player.level5Best,
+          level5Wins: player.level5Wins,
+          level6Best: player.level6Best,
+          level6Wins: player.level6Wins,
+          level7Best: player.level7Best,
+          level7Wins: player.level7Wins,
+          level8Best: player.level8Best,
+          level8Wins: player.level8Wins,
+          roadBonusLevel1: player.roadBonusLevel1 === 1,
+          roadBonusLevel2: player.roadBonusLevel2 === 1,
+          roadBonusLevel3: player.roadBonusLevel3 === 1,
+          roadBonusLevel4: player.roadBonusLevel4 === 1,
+          roadBonusLevel5: player.roadBonusLevel5 === 1,
+          roadBonusLevel6: player.roadBonusLevel6 === 1,
+          roadBonusLevel7: player.roadBonusLevel7 === 1,
+          roadBonusLevel8: player.roadBonusLevel8 === 1,
+          memoryBestMoves: player.memoryBestMoves,
+          coinDrillBest: player.coinDrillBest,
+          unlockedPacks,
+          vaultCoins: player.vaultCoins,
+          vaultInterestEarned: accrual.interestEarned,
+          vaultPrizesEarned: accrual.prizes,
+          vaultReached250: player.vaultReached250 === 1,
+          vaultReached500: player.vaultReached500 === 1,
+          vaultReached1000: player.vaultReached1000 === 1,
+          hasLegacyBadge: player.hasLegacyBadge === 1,
+          dailyStreak: daily.dailyStreak,
+          dailyCanClaim: daily.dailyCanClaim,
+          dailyCycleDay: daily.dailyCycleDay,
+          dailyNextPrize: daily.dailyNextPrize + (starShadesOn ? 5 : 0),
+          dailyNextStreak: daily.dailyNextStreak,
+          accessories,
+          gifts,
+          carAccessories,
+          vaultTransactions,
+          garageCars,
+          vaultHouses,
+          notifySignup,
+          vjpRewardDiscount: rewardDiscountFor(player.topPackKey),
+          vjpReward,
+        },
+        shop: shopFromSettings(have),
+      };
+    },
+  }),
+
+  claimDailyPrize: defineAction({
+    description:
+      "Claims today's daily return prize: credits wallet coins on a 7-day cycle (10/15/20/25/30/40/50) and grows the consecutive-day streak; missing a day resets the streak to Day 1. Can only be claimed once per calendar day (America/Los_Angeles), saved server-side so reopening cannot farm it. Gold Star Shades perk: while those shades are equipped, every claim pays +5 extra coins.",
+    request: z.object({ playerKey: z.string().min(8).max(64) }),
+    response: z.object({
+      ok: z.boolean(),
+      awarded: z.number(),
+      balance: z.number(),
+      streak: z.number(),
+      cycleDay: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const today = todayLA();
+      const yesterday = shiftDateStr(today, -1);
+      if (player.dailyLastClaim === today) {
+        return {
+          ok: false,
+          awarded: 0,
+          balance: player.coins,
+          streak: player.dailyStreak,
+          cycleDay: ((Math.max(1, player.dailyStreak) - 1) % 7) + 1,
+          error: "You've already collected today's prize — come back tomorrow to keep your streak going!",
+        };
+      }
+      const streak = player.dailyLastClaim === yesterday ? player.dailyStreak + 1 : 1;
+      const cycleDay = ((streak - 1) % 7) + 1;
+      // Gold Star Shades perk: +5 extra coins on every claim while worn.
+      const claimAccessories = await getAccessories(db, args.playerKey);
+      const starBonus = claimAccessories.some(
+        (a) => a.key === "gold-star-shades" && a.equipped,
+      )
+        ? 5
+        : 0;
+      const awarded = (DAILY_PRIZES[cycleDay - 1] ?? 10) + starBonus;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          dailyStreak: streak,
+          dailyLastClaim: today,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({ coins: schema.players.coins });
+      const row = updated[0];
+      if (!row) throw new Error("claimDailyPrize: update returned no rows");
+      ctx.invalidateQueries();
+      return { ok: true, awarded, balance: row.coins, streak, cycleDay, error: null };
+    },
+  }),
+
+  setDisplayName: defineAction({
+    description: "Sets the player's display name on their profile.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      displayName: z.string().trim().min(1).max(24),
+    }),
+    response: z.object({ displayName: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      await db
+        .update(schema.players)
+        .set({ displayName: args.displayName, updatedAt: new Date() })
+        .where(eq(schema.players.playerKey, args.playerKey));
+      ctx.invalidateQueries();
+      return { displayName: args.displayName };
+    },
+  }),
+
+  setDifficulty: defineAction({
+    description:
+      "Sets the player's difficulty level (beginner, intermediate, or advanced), saved with their profile; new profiles default to beginner.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      difficulty: z.enum(["beginner", "intermediate", "advanced"]),
+    }),
+    response: z.object({
+      difficulty: z.enum(["beginner", "intermediate", "advanced"]),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      await db
+        .update(schema.players)
+        .set({ difficulty: args.difficulty, updatedAt: new Date() })
+        .where(eq(schema.players.playerKey, args.playerKey));
+      ctx.invalidateQueries();
+      return { difficulty: args.difficulty };
+    },
+  }),
+
+  setCarColor: defineAction({
+    description:
+      "Saves the player's roadmap car color (gold, red, blue, green, purple, or pink) to their profile from the Settings page; the roadmap car renders in the chosen color.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      carColor: z.enum(["gold", "red", "blue", "green", "purple", "pink"]),
+    }),
+    response: z.object({
+      carColor: z.enum(["gold", "red", "blue", "green", "purple", "pink"]),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      await db
+        .update(schema.players)
+        .set({ carColor: args.carColor, updatedAt: new Date() })
+        .where(eq(schema.players.playerKey, args.playerKey));
+      ctx.invalidateQueries();
+      return { carColor: args.carColor };
+    },
+  }),
+
+  setBgTheme: defineAction({
+    description:
+      "Saves the player's app background theme (midnight, ocean, forest, sunset, grape, or rose) to their profile from the Settings page; it recolors the app's page backgrounds and header, never the in-game boards' own scenes.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      bgTheme: z.enum(["midnight", "ocean", "forest", "sunset", "grape", "rose"]),
+    }),
+    response: z.object({
+      bgTheme: z.enum(["midnight", "ocean", "forest", "sunset", "grape", "rose"]),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      await db
+        .update(schema.players)
+        .set({ bgTheme: args.bgTheme, updatedAt: new Date() })
+        .where(eq(schema.players.playerKey, args.playerKey));
+      ctx.invalidateQueries();
+      return { bgTheme: args.bgTheme };
+    },
+  }),
+
+  setZipCode: defineAction({
+    description:
+      "Saves the player's optional ZIP code from the Settings page; when one is set, the Smart Money Roadmap names its road after the street near the player (a small built-in ZIP-to-street table on the client, with a friendly fallback for ZIPs it doesn't know). An empty ZIP clears it, and the roadmap looks exactly as before. It never blocks or changes gameplay.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      zipCode: z
+        .string()
+        .trim()
+        .max(5)
+        .regex(/^(\d{5})?$/, "Enter a 5-digit ZIP code, or leave it blank to clear it."),
+    }),
+    response: z.object({
+      zipCode: z.string().nullable(),
+    }),
+    async handler(ctx, args): Promise<{ zipCode: string | null }> {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const zip = args.zipCode === "" ? null : args.zipCode;
+      await db
+        .update(schema.players)
+        .set({ zipCode: zip, updatedAt: new Date() })
+        .where(eq(schema.players.playerKey, args.playerKey));
+      ctx.invalidateQueries();
+      return { zipCode: zip };
+    },
+  }),
+
+  setCareer: defineAction({
+    description:
+      "Saves the player's selected career from the Level 4 (Bill Buster) cover picker. Each selectable career carries its own paycheck (Barista $2,400 up to Software Developer $4,600), and the chosen career sets the run's starting paycheck on every difficulty; the paycheck meter reads \"Paycheck — [Career] · $[amount]\". The stored value is the career key, replacing the earlier free-text career.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      career: z.enum(CAREER_KEYS),
+    }),
+    response: z.object({
+      career: z.string().nullable(),
+    }),
+    async handler(ctx, args): Promise<{ career: string | null }> {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      await db
+        .update(schema.players)
+        .set({ career: args.career, updatedAt: new Date() })
+        .where(eq(schema.players.playerKey, args.playerKey));
+      ctx.invalidateQueries();
+      return { career: args.career };
+    },
+  }),
+
+  saveNotifySignup: defineAction({
+    description:
+      "Saves (or updates) the player's email on the new-levels notify list, offered on the Level 8 win screen and the completed Roadmap once all 8 stops are cleared: when the next Smart Money Roadmap levels drop in January 2027, the owner emails this list. One signup per player — re-submitting replaces the saved email. The email format is validated server-side.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      email: z
+        .string()
+        .trim()
+        .toLowerCase()
+        .min(3)
+        .max(254)
+        .regex(
+          /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/,
+          "Please enter a valid email address, like you@example.com.",
+        ),
+    }),
+    response: notifySignupResponse,
+    async handler(ctx, args): Promise<z.infer<typeof notifySignupResponse>> {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const now = new Date();
+      await db
+        .insert(schema.notifySignups)
+        .values({ playerKey: args.playerKey, email: args.email })
+        .onConflictDoUpdate({
+          target: schema.notifySignups.playerKey,
+          set: { email: args.email, updatedAt: now },
+        });
+      ctx.invalidateQueries();
+      return { email: args.email };
+    },
+  }),
+
+  recordLevel1Result: defineAction({
+    description:
+      "Records a finished Level 1 Coin Catch run: coins carry in-level point values (10/15/20, rare 100) toward a per-difficulty score target; a win banks a flat 35 wallet coins (45 on Advanced) and updates best score and win count. At every difficulty, reaching the target banks the win immediately and the run continues in a Bonus Reward phase — to 1,000 points at every difficulty. The Bonus Reward phase's final score is saved with alreadyBanked=true, which pays the bonus-phase earnings exactly once, at the end of the run: 5 wallet coins per full 100 bonus points scored beyond the target (max 40 on Beginner, 40 on Intermediate, 35 on Advanced), kept even when the Bonus Reward ends on the 3rd fee or the missed-points limit; it never re-pays the win prize or counts a second win. Accessory perks (only while equipped, checked server-side): the Golden Crown adds +5 to the win prize (35→40, 45→50), paid with the win bank; the Sparkle Coin Trail pays +1 wallet coin per full 10 coins caught, paid once when the run ends (on the alreadyBanked final save for a win, or on the single final call for a non-win) — never on the mid-run win bank.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      coinsCaught: z.number().int().min(0).max(1000),
+      score: z.number().int().min(0).max(100000),
+      won: z.boolean(),
+      // Bonus phase only (every difficulty): the win was already banked
+      // when the player crossed the target, so this final call never
+      // pays the win prize a second time or counts a second win — it
+      // saves the final best score and pays the bonus-phase earnings
+      // (5 coins per full 100 bonus points) once, at the run's end.
+      alreadyBanked: z.boolean().optional(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      sparkleAwarded: z.number(),
+      crownAwarded: z.number(),
+      balance: z.number(),
+      level1Best: z.number(),
+      level1Wins: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // Coin values are in-level score only — they never pay into the
+      // wallet directly. A win (score at or past the difficulty target)
+      // banks a flat 35 wallet coins on Beginner/Intermediate, 45 on
+      // Advanced (including its +10 challenge bonus), no matter which
+      // coins were caught. A non-win still banks 1 wallet coin per coin
+      // caught, as before.
+      // Single atomic UPDATE so concurrent calls can never lose an award.
+      const WIN_TARGETS = { beginner: 150, intermediate: 200, advanced: 250 } as const;
+      const won = args.won && args.score >= WIN_TARGETS[player.difficulty];
+      // Bonus-phase final save: the win payout was already banked at
+      // the target, so never re-pay it and don't count another win.
+      // Instead this call pays the bonus-phase earnings, once, now
+      // that the run has ended: 5 wallet coins per full 100 bonus
+      // points beyond the target, with the score clamped to the
+      // bonus cap — 1,000 at every difficulty (Beginner → max 40;
+      // Intermediate → max 40; Advanced → max 35). Paying only here, on
+      // the final score, means reopening or replaying mid-run can't
+      // farm it, and the player keeps the bonus coins however the
+      // Bonus Reward ended (cap, 3rd fee, or missed-points limit).
+      const alreadyBanked = args.alreadyBanked === true;
+      const BONUS_CAPS = { beginner: 1000, intermediate: 1000, advanced: 1000 } as const;
+      const bonusAward = won
+        ? Math.floor(
+            Math.max(
+              0,
+              Math.min(args.score, BONUS_CAPS[player.difficulty]) -
+                WIN_TARGETS[player.difficulty],
+            ) / 100,
+          ) * 5
+        : 0;
+      // Accessory perks, checked against what's actually equipped —
+      // small, and they stack when several pieces are worn.
+      const perkAccessories = await getAccessories(db, args.playerKey);
+      const crownOn = perkAccessories.some(
+        (a) => a.key === "golden-crown" && a.equipped,
+      );
+      const sparkleOn = perkAccessories.some(
+        (a) => a.key === "sparkle-trail" && a.equipped,
+      );
+      // Golden Crown: +5 on the win prize, paid with the win bank.
+      const crownAwarded = won && !alreadyBanked && crownOn ? 5 : 0;
+      // Sparkle Coin Trail: +1 per full 10 coins caught, paid once
+      // when the run ENDS — the alreadyBanked final save after a win,
+      // or the single final call of a non-win. The mid-run win bank
+      // (won, not alreadyBanked) is not the end, so it never pays here.
+      const sparkleAwarded =
+        sparkleOn && (alreadyBanked || !won)
+          ? Math.floor(args.coinsCaught / 10)
+          : 0;
+      const awarded =
+        (alreadyBanked
+          ? bonusAward
+          : won
+            ? player.difficulty === "advanced"
+              ? 45
+              : 35
+            : args.coinsCaught) +
+        crownAwarded +
+        sparkleAwarded;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          level1Best: sql`max(${schema.players.level1Best}, ${args.score})`,
+          level1Wins: sql`${schema.players.level1Wins} + ${won && !alreadyBanked ? 1 : 0}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          level1Best: schema.players.level1Best,
+          level1Wins: schema.players.level1Wins,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordLevel1Result: update returned no rows");
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        sparkleAwarded,
+        crownAwarded,
+        balance: row.coins,
+        level1Best: row.level1Best,
+        level1Wins: row.level1Wins,
+      };
+    },
+  }),
+
+  recordLevel2Result: defineAction({
+    description:
+      "Records a finished Level 2 Budget Maze run: the player shops a grocery list on a fixed budget (Beginner $45 / 6 needs, Intermediate $40 / 8 needs, Advanced $35 / 10 needs — the lists include pet food, Dog Food $6.99 and Cat Food $5.49, and every list still completes within its budget at store-brand prices); collecting every list need without going over budget wins and banks a flat 35 wallet coins (45 on Advanced) and updates best score and win count. Reaching the win banks the prize immediately and the run continues in a Bonus Reward phase toward a points cap of 1,000 at every difficulty; the Bonus Reward phase's final score is saved with alreadyBanked=true, which pays the bonus earnings exactly once, at the end of the run: 5 wallet coins per full 100 bonus points scored beyond the win-goal score (150 / 200 / 250 by difficulty; max 40 / 40 / 35), kept however the Bonus Reward ended; it never re-pays the win prize or counts a second win. A non-win banks 1 wallet coin per need collected. At a shelf decision the player may instead check out and end the trip there: the final save reports checkedOut=true with the trip's spentCents, and the server pays a one-time +5 coins for staying in budget only on that final save (never on the mid-run win bank), only when at least 2 needs were collected and the reported spend is at or under the difficulty's budget (plus the Money Bag's $5 overspend forgiveness when the bag is equipped) — so entering and immediately checking out cannot farm it. Accessory perks (only while equipped, checked server-side): the Golden Crown adds +5 to the win prize, paid with the win bank; the Sparkle Coin Trail pays +1 wallet coin per full 10 needs collected, paid once when the run ends (on the alreadyBanked final save for a win, or on the single final call for a non-win) — never on the mid-run win bank.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      needsCollected: z.number().int().min(0).max(500),
+      score: z.number().int().min(0).max(100000),
+      won: z.boolean(),
+      // Bonus phase only: the win was already banked when the list
+      // was completed, so this final call never pays the win prize a
+      // second time or counts a second win — it saves the final best
+      // score and pays the bonus-phase earnings once, at run end.
+      alreadyBanked: z.boolean().optional(),
+      // Checkout at a shelf decision: the player ended the trip early
+      // on purpose. The final save reports the trip's total spend so
+      // the server can verify the stay-in-budget +5 itself.
+      checkedOut: z.boolean().optional(),
+      spentCents: z.number().int().min(0).max(100000).optional(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      sparkleAwarded: z.number(),
+      crownAwarded: z.number(),
+      checkoutAwarded: z.number(),
+      balance: z.number(),
+      level2Best: z.number(),
+      level2Wins: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // The win is list-based: every need on the difficulty's shopping
+      // list collected (the client also enforces the budget; the
+      // server validates the list size so a win can't be claimed
+      // short of a full list). Bonus math mirrors Level 1: the
+      // win-goal score is the list's base points (25 per need).
+      const LIST_SIZES = { beginner: 6, intermediate: 8, advanced: 10 } as const;
+      const WIN_GOALS = { beginner: 150, intermediate: 200, advanced: 250 } as const;
+      const BONUS_CAPS = { beginner: 1000, intermediate: 1000, advanced: 1000 } as const;
+      const BUDGETS = { beginner: 4500, intermediate: 4000, advanced: 3500 } as const;
+      const won = args.won && args.needsCollected >= LIST_SIZES[player.difficulty];
+      const alreadyBanked = args.alreadyBanked === true;
+      const bonusAward = won
+        ? Math.floor(
+            Math.max(
+              0,
+              Math.min(args.score, BONUS_CAPS[player.difficulty]) -
+                WIN_GOALS[player.difficulty],
+            ) / 100,
+          ) * 5
+        : 0;
+      // Accessory perks, checked against what's actually equipped.
+      const perkAccessories = await getAccessories(db, args.playerKey);
+      const crownOn = perkAccessories.some(
+        (a) => a.key === "golden-crown" && a.equipped,
+      );
+      const sparkleOn = perkAccessories.some(
+        (a) => a.key === "sparkle-trail" && a.equipped,
+      );
+      // Golden Crown: +5 on the win prize, paid with the win bank.
+      const crownAwarded = won && !alreadyBanked && crownOn ? 5 : 0;
+      // Sparkle Coin Trail: +1 per full 10 needs collected, paid once
+      // when the run ENDS — never on the mid-run win bank.
+      const sparkleAwarded =
+        sparkleOn && (alreadyBanked || !won)
+          ? Math.floor(args.needsCollected / 10)
+          : 0;
+      // Checkout bonus: +5 for checking out at a shelf decision while
+      // staying in budget. Verified here, on the run's final save only
+      // (the alreadyBanked save after a win, or the single save of a
+      // non-win) — never on the mid-run win bank — and only for a real
+      // trip: at least 2 needs collected and the reported spend at or
+      // under the difficulty's budget, plus the Money Bag's $5
+      // overspend forgiveness when the bag is equipped. Entering and
+      // immediately checking out therefore pays nothing extra.
+      const bagOn = perkAccessories.some(
+        (a) => a.key === "money-bag" && a.equipped,
+      );
+      const checkoutAwarded =
+        args.checkedOut === true &&
+        (alreadyBanked || !won) &&
+        args.spentCents != null &&
+        args.needsCollected >= 2 &&
+        args.spentCents <= BUDGETS[player.difficulty] + (bagOn ? 500 : 0)
+          ? 5
+          : 0;
+      const awarded =
+        (alreadyBanked
+          ? bonusAward
+          : won
+            ? player.difficulty === "advanced"
+              ? 45
+              : 35
+            : args.needsCollected) +
+        crownAwarded +
+        sparkleAwarded +
+        checkoutAwarded;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          level2Best: sql`max(${schema.players.level2Best}, ${args.score})`,
+          level2Wins: sql`${schema.players.level2Wins} + ${won && !alreadyBanked ? 1 : 0}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          level2Best: schema.players.level2Best,
+          level2Wins: schema.players.level2Wins,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordLevel2Result: update returned no rows");
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        sparkleAwarded,
+        crownAwarded,
+        checkoutAwarded,
+        balance: row.coins,
+        level2Best: row.level2Best,
+        level2Wins: row.level2Wins,
+      };
+    },
+  }),
+
+  recordLevel3Result: defineAction({
+    description:
+      "Records a finished Level 3 Car Lot Cruise run: a walk-the-lot choice game where the player inspects cars, reveals each car's true total (sticker + tax & fees + first-year insurance + first-year gas & upkeep), handles the salesperson's add-on pitches, negotiates (a down payment plus countering Jay's interest rate — each counter that lowers the rate earns points), and wins by signing for a car whose true total plus accepted add-ons fits the difficulty's car budget (Beginner $18,000 / Intermediate $15,000 / Advanced $12,000) with at least $500 of cushion left — or, when a negotiated deal is still over budget, by paying the gap out of Vault coins via payLevel3VaultGap. A win banks a flat 35 wallet coins (45 on Advanced) and updates best score and win count; the server only counts a win when the client reports the car was actually signed (signed=true). Signing banks the prize immediately and the run continues in a Bonus Reward phase of quick YES/NO offers from Jay toward a points cap of 500 at every difficulty (Level 3 only — Levels 1 and 2 keep their 1,000 cap); the Bonus Reward phase's final score is saved with alreadyBanked=true, which pays the bonus earnings exactly once, at the end of the run: 5 wallet coins per full 100 bonus points scored beyond the win-goal score (150 / 200 / 250 by difficulty; max 15 / 15 / 10), kept however the Bonus Reward ended; it never re-pays the win prize or counts a second win. A non-win banks 1 wallet coin per smart decision (a declined pitch, a walked-away car that didn't fit, or a correct call in the Bonus Reward). Accessory perks (only while equipped, checked server-side): the Golden Crown adds +5 to the win prize, paid with the win bank; the Sparkle Coin Trail pays +1 wallet coin per full 10 smart decisions, paid once when the run ends (on the alreadyBanked final save for a win, or on the single final call for a non-win) — never on the mid-run win bank.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      smartDecisions: z.number().int().min(0).max(500),
+      score: z.number().int().min(0).max(100000),
+      won: z.boolean(),
+      // The win is signing-based: the client reports the player
+      // signed for a car that fit the budget with cushion. The
+      // server requires it so a win can't be claimed without the
+      // signing moment (the score alone proves nothing here — a
+      // run's points vary with how many pitches were declined).
+      signed: z.boolean(),
+      // Bonus phase only: the win was already banked at signing,
+      // so this final call never pays the win prize a second time
+      // or counts a second win — it saves the final best score and
+      // pays the bonus-phase earnings once, at run end.
+      alreadyBanked: z.boolean().optional(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      sparkleAwarded: z.number(),
+      crownAwarded: z.number(),
+      balance: z.number(),
+      level3Best: z.number(),
+      level3Wins: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const WIN_GOALS = { beginner: 150, intermediate: 200, advanced: 250 } as const;
+      // Level 3's Bonus Reward ends at 500 (Vonya's call, Nov 20,
+      // 2026) — Levels 1 and 2 keep their own 1,000 cap in their
+      // record actions; this one is Level 3 only.
+      const BONUS_CAPS = { beginner: 500, intermediate: 500, advanced: 500 } as const;
+      const won = args.won && args.signed;
+      const alreadyBanked = args.alreadyBanked === true;
+      const bonusAward = won
+        ? Math.floor(
+            Math.max(
+              0,
+              Math.min(args.score, BONUS_CAPS[player.difficulty]) -
+                WIN_GOALS[player.difficulty],
+            ) / 100,
+          ) * 5
+        : 0;
+      // Accessory perks, checked against what's actually equipped.
+      const perkAccessories = await getAccessories(db, args.playerKey);
+      const crownOn = perkAccessories.some(
+        (a) => a.key === "golden-crown" && a.equipped,
+      );
+      const sparkleOn = perkAccessories.some(
+        (a) => a.key === "sparkle-trail" && a.equipped,
+      );
+      // Golden Crown: +5 on the win prize, paid with the win bank.
+      const crownAwarded = won && !alreadyBanked && crownOn ? 5 : 0;
+      // Sparkle Coin Trail: +1 per full 10 smart decisions, paid
+      // once when the run ENDS — never on the mid-run win bank.
+      const sparkleAwarded =
+        sparkleOn && (alreadyBanked || !won)
+          ? Math.floor(args.smartDecisions / 10)
+          : 0;
+      const awarded =
+        (alreadyBanked
+          ? bonusAward
+          : won
+            ? player.difficulty === "advanced"
+              ? 45
+              : 35
+            : args.smartDecisions) +
+        crownAwarded +
+        sparkleAwarded;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          level3Best: sql`max(${schema.players.level3Best}, ${args.score})`,
+          level3Wins: sql`${schema.players.level3Wins} + ${won && !alreadyBanked ? 1 : 0}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          level3Best: schema.players.level3Best,
+          level3Wins: schema.players.level3Wins,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordLevel3Result: update returned no rows");
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        sparkleAwarded,
+        crownAwarded,
+        balance: row.coins,
+        level3Best: row.level3Best,
+        level3Wins: row.level3Wins,
+      };
+    },
+  }),
+
+  recordLevel4Result: defineAction({
+    description:
+      "Records a finished Level 4 Bill Buster run: at home, the player catches bill envelopes falling into the mailbox across a Monday-to-Friday week and pays each must-pay bill out of the paycheck (the paycheck comes from the player's selected career — $2,400 to $4,600 — on every difficulty; bill counts are 6 / 8 / 9 by difficulty, and even the lowest career paycheck covers every must-pay bill plus the credit-card minimum with a cushion left on every difficulty). Paying every must-pay bill AND reaching the points target (150 / 200 / 250 by difficulty) wins and banks a flat 35 wallet coins (45 on Advanced); the server counts a win only when the client reports at least the difficulty's full must-pay bill count paid and a score at or over the target, so a win can't be claimed short of the bills or the points. Reaching the win banks the prize immediately and the run continues in a Bonus Reward phase toward a points cap of 500 at every difficulty (Level 4 only — Levels 1 and 2 keep their 1,000 cap); during the Bonus Reward a rare golden Bonus Check envelope worth +100 points also falls (about 3% / 6% / 10% of bonus drops by difficulty, bonus phase only, pure gain with no strike or bill attached). The Bonus Reward phase's final score is saved with alreadyBanked=true, which pays the bonus earnings exactly once, at the end of the run: 5 wallet coins per full 100 bonus points scored beyond the win-goal score (max 15 / 15 / 10), kept however the Bonus Reward ended; it never re-pays the win prize or counts a second win, so a duplicate win claim is refused by construction. A non-win banks 1 wallet coin per must-pay bill paid. Accessory perks (only while equipped, checked server-side): the Golden Crown adds +5 to the win prize, paid with the win bank; the Sparkle Coin Trail pays +1 wallet coin per full 10 bills paid (must-pay plus Bonus Reward overtime bills, reported as billsPaidTotal), paid once when the run ends (on the alreadyBanked final save for a win, or on the single final call for a non-win) — never on the mid-run win bank. When the last must-pay bill is paid, the game's \"Bills are paid!\" prompt lets the player save leftover paycheck money into the Vault (converted client-side at $10 of leftover = 1 coin); the chosen amount arrives as vaultSaveCoins and is credited to the Vault on the run's final save only — logged in Vault activity and milestone-checked like any other deposit, and never double-credited because the run-claim guard refuses a retried final save.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      // Must-pay bills paid this run — the win is validated against
+      // the difficulty's full must-pay list size.
+      billsPaid: z.number().int().min(0).max(500),
+      // Every bill paid including Bonus Reward overtime bills — the
+      // Sparkle Coin Trail's collection count.
+      billsPaidTotal: z.number().int().min(0).max(5000).optional(),
+      score: z.number().int().min(0).max(100000),
+      won: z.boolean(),
+      // Per-run token the client generates when the week starts.
+      // The win bank and the run's final payment each land at most
+      // once per runId (tracked in level4_run_claims): a retried or
+      // replayed call with the same runId is refused — it pays
+      // nothing and counts no second win.
+      runId: z.string().min(8).max(80).optional(),
+      // Bonus phase only: the win was already banked when the last
+      // bill was paid and the target reached, so this final call
+      // never pays the win prize a second time or counts a second
+      // win — it saves the final best score and pays the bonus-phase
+      // earnings once, at run end.
+      alreadyBanked: z.boolean().optional(),
+      // The "Bills are paid!" choice: Vault coins the player chose to
+      // save out of their leftover paycheck (the client converts
+      // leftover dollars at $10 = 1 coin, so a whole week's leftover
+      // is worth at most ~65). Credited to the Vault only on this
+      // run's final save — the run-claim guard makes that land at
+      // most once per run — and logged in Vault activity like any
+      // other deposit. Never read on the mid-run win bank.
+      vaultSaveCoins: z.number().int().min(0).max(500).optional(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      sparkleAwarded: z.number(),
+      crownAwarded: z.number(),
+      vaultSaved: z.number(),
+      balance: z.number(),
+      level4Best: z.number(),
+      level4Wins: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // The win is bills-plus-points: every must-pay bill on the
+      // difficulty's list paid (6 / 8 / 9) AND the points target
+      // reached (150 / 200 / 250) — the client enforces the week,
+      // the paycheck, and the strikes; the server validates the two
+      // numbers a win claim stands on. Bonus cap is 500 at every
+      // difficulty — Level 4 only (Vonya's call, Nov 21, 2026:
+      // the 1,000-point bonus ran too long); Levels 1–2 keep their
+      // own 1,000 cap in their record actions.
+      const BILL_COUNTS = { beginner: 6, intermediate: 8, advanced: 9 } as const;
+      const WIN_GOALS = { beginner: 150, intermediate: 200, advanced: 250 } as const;
+      const BONUS_CAPS = { beginner: 500, intermediate: 500, advanced: 500 } as const;
+      const won =
+        args.won &&
+        args.billsPaid >= BILL_COUNTS[player.difficulty] &&
+        args.score >= WIN_GOALS[player.difficulty];
+      const alreadyBanked = args.alreadyBanked === true;
+      // Duplicate-claim guard: with a runId, the win bank pays at
+      // most once per run and the run's final payment (the
+      // alreadyBanked save after a win, or a non-win's single save)
+      // pays at most once per run. Claim the run row first (unique
+      // runId) — the same claim-first pattern as Level 3's Vault
+      // covers — then read its flags.
+      const isWinBank = won && !alreadyBanked;
+      const isFinalSave = alreadyBanked || !won;
+      let claim: { winPaid: number; finalPaid: number } | null = null;
+      if (args.runId) {
+        await db
+          .insert(schema.level4RunClaims)
+          .values({ playerKey: args.playerKey, runId: args.runId })
+          .onConflictDoNothing();
+        const claimRows = await db
+          .select()
+          .from(schema.level4RunClaims)
+          .where(eq(schema.level4RunClaims.runId, args.runId))
+          .limit(1);
+        claim = claimRows[0] ?? null;
+      }
+      const refused =
+        claim != null &&
+        ((isWinBank && claim.winPaid === 1) ||
+          (isFinalSave && claim.finalPaid === 1));
+      if (refused) {
+        return {
+          coinsAwarded: 0,
+          sparkleAwarded: 0,
+          crownAwarded: 0,
+          vaultSaved: 0,
+          balance: player.coins,
+          level4Best: player.level4Best,
+          level4Wins: player.level4Wins,
+        };
+      }
+      const bonusAward = won
+        ? Math.floor(
+            Math.max(
+              0,
+              Math.min(args.score, BONUS_CAPS[player.difficulty]) -
+                WIN_GOALS[player.difficulty],
+            ) / 100,
+          ) * 5
+        : 0;
+      // Accessory perks, checked against what's actually equipped.
+      const perkAccessories = await getAccessories(db, args.playerKey);
+      const crownOn = perkAccessories.some(
+        (a) => a.key === "golden-crown" && a.equipped,
+      );
+      const sparkleOn = perkAccessories.some(
+        (a) => a.key === "sparkle-trail" && a.equipped,
+      );
+      // Golden Crown: +5 on the win prize, paid with the win bank.
+      const crownAwarded = won && !alreadyBanked && crownOn ? 5 : 0;
+      // Sparkle Coin Trail: +1 per full 10 bills paid, paid once
+      // when the run ENDS — never on the mid-run win bank.
+      const sparkleAwarded =
+        sparkleOn && (alreadyBanked || !won)
+          ? Math.floor((args.billsPaidTotal ?? args.billsPaid) / 10)
+          : 0;
+      const awarded =
+        (alreadyBanked
+          ? bonusAward
+          : won
+            ? player.difficulty === "advanced"
+              ? 45
+              : 35
+            : args.billsPaid) +
+        crownAwarded +
+        sparkleAwarded;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          level4Best: sql`max(${schema.players.level4Best}, ${args.score})`,
+          level4Wins: sql`${schema.players.level4Wins} + ${won && !alreadyBanked ? 1 : 0}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          level4Best: schema.players.level4Best,
+          level4Wins: schema.players.level4Wins,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordLevel4Result: update returned no rows");
+      // The payment landed: mark this run's claim so a retry of the
+      // same call is refused above instead of paying twice.
+      if (args.runId && claim) {
+        await db
+          .update(schema.level4RunClaims)
+          .set({
+            ...(isWinBank ? { winPaid: 1 } : {}),
+            ...(isFinalSave ? { finalPaid: 1 } : {}),
+          })
+          .where(eq(schema.level4RunClaims.runId, args.runId));
+      }
+      // The "Bills are paid!" Vault save lands here — on the run's
+      // final save only, after the claim flag is set, so a retried
+      // call (refused above) can never credit it twice. It is a real
+      // Vault deposit: balance up, an activity entry, and any
+      // milestone prizes the new balance earns.
+      let vaultSaved = 0;
+      let balance = row.coins;
+      if (isFinalSave && (args.vaultSaveCoins ?? 0) > 0) {
+        vaultSaved = args.vaultSaveCoins ?? 0;
+        await db
+          .update(schema.players)
+          .set({
+            vaultCoins: sql`${schema.players.vaultCoins} + ${vaultSaved}`,
+            vaultLastAccrual: player.vaultLastAccrual ?? new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.players.playerKey, args.playerKey));
+        await logVaultTransaction(
+          db,
+          args.playerKey,
+          "Bill Buster · Saved from leftover paycheck",
+          vaultSaved,
+        );
+        await awardMilestones(db, args.playerKey);
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        balance = fresh.coins;
+      }
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        sparkleAwarded,
+        crownAwarded,
+        vaultSaved,
+        balance,
+        level4Best: row.level4Best,
+        level4Wins: row.level4Wins,
+      };
+    },
+  }),
+
+  recordLevel5Result: defineAction({
+    description:
+      "Records a finished Level 5 Temptation Trip run: Vonya walks her neighborhood street over a weekend while six friends invite her out, and each invitation gets one of three kind answers — go all in, make it cheaper, or say no kindly — against a fixed fun budget ($140 / $120 / $100 by difficulty, the 30% wants slice planned on purpose). Answering all 6 invitations AND reaching the points target (150 / 200 / 250 by difficulty) wins and banks a flat 35 wallet coins (45 on Advanced); the server counts a win only when the client reports all 6 invitations answered and a score at or over the target, so a win can't be claimed short of the weekend or the points. Reaching the win banks the prize at the moment the last invitation is answered, and after the \"Weekend done!\" wrap-up the player may continue into a Bonus Reward of quick YES/NO last-minute invite rounds toward a points cap of 500 at every difficulty (the shorter cap Vonya picked for Levels 3 and 4 — 1,000 ran too long). The Bonus Reward's final score is saved with alreadyBanked=true, which pays the bonus earnings exactly once, at the end of the run: 5 wallet coins per full 100 bonus points scored beyond the win-goal score (max 15 / 15 / 10), kept however the Bonus Reward ended; it never re-pays the win prize or counts a second win, so a duplicate win claim is refused by construction. A non-win banks 1 wallet coin per invitation answered. Accessory perks (only while equipped, checked server-side): the Golden Crown adds +5 to the win prize, paid with the win bank; the Sparkle Coin Trail pays +1 wallet coin per full 10 save-coins collected on the street, reported as saveCoinsCollected, paid once when the run ends (on the alreadyBanked final save for a win, or on the single final call for a non-win) — never on the mid-run win bank. When the weekend ends, the wrap-up lets the player save leftover fun money into the Vault (converted client-side at $10 of leftover = 1 coin); the chosen amount arrives as vaultSaveCoins and is credited to the Vault on the run's final save only — logged in Vault activity as \"Temptation Trip · Saved from leftover fun budget\" and milestone-checked like any other deposit, and never double-credited because the run-claim guard refuses a retried final save.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      // Invitations answered this run (of 6) — the win is validated
+      // against the full weekend of 6.
+      invitationsAnswered: z.number().int().min(0).max(6),
+      // Save-coins collected on the street — the Sparkle Coin
+      // Trail's collection count.
+      saveCoinsCollected: z.number().int().min(0).max(5000).optional(),
+      score: z.number().int().min(0).max(100000),
+      won: z.boolean(),
+      // Per-run token the client generates when the weekend starts.
+      // The win bank and the run's final payment each land at most
+      // once per runId (tracked in level5_run_claims): a retried or
+      // replayed call with the same runId is refused — it pays
+      // nothing and counts no second win.
+      runId: z.string().min(8).max(80).optional(),
+      // Bonus phase only: the win was already banked when the last
+      // invitation was answered and the target reached, so this
+      // final call never pays the win prize a second time or counts
+      // a second win — it saves the final best score and pays the
+      // bonus-phase earnings once, at run end.
+      alreadyBanked: z.boolean().optional(),
+      // The "Weekend done!" choice: Vault coins the player chose to
+      // save out of their leftover fun budget (the client converts
+      // leftover dollars at $10 = 1 coin, so a whole weekend's
+      // leftover is worth at most 14). Credited to the Vault only on
+      // this run's final save — the run-claim guard makes that land
+      // at most once per run — and logged in Vault activity like any
+      // other deposit. Never read on the mid-run win bank.
+      vaultSaveCoins: z.number().int().min(0).max(500).optional(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      sparkleAwarded: z.number(),
+      crownAwarded: z.number(),
+      vaultSaved: z.number(),
+      balance: z.number(),
+      level5Best: z.number(),
+      level5Wins: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // The win is weekend-plus-points: all 6 invitations answered
+      // AND the points target reached (150 / 200 / 250) — the client
+      // enforces the walk, the fun budget, and the strikes; the
+      // server validates the two numbers a win claim stands on.
+      // Bonus cap is 500 at every difficulty (Vonya's call for
+      // Levels 3–5: the 1,000-point bonus ran too long); Levels 1–2
+      // keep their own 1,000 cap in their record actions.
+      const INVITATION_COUNT = 6;
+      const WIN_GOALS = { beginner: 150, intermediate: 200, advanced: 250 } as const;
+      const BONUS_CAPS = { beginner: 500, intermediate: 500, advanced: 500 } as const;
+      const won =
+        args.won &&
+        args.invitationsAnswered >= INVITATION_COUNT &&
+        args.score >= WIN_GOALS[player.difficulty];
+      const alreadyBanked = args.alreadyBanked === true;
+      // Duplicate-claim guard: with a runId, the win bank pays at
+      // most once per run and the run's final payment (the
+      // alreadyBanked save after a win, or a non-win's single save)
+      // pays at most once per run. Claim the run row first (unique
+      // runId) — the same claim-first pattern as Level 4's run
+      // claims — then read its flags.
+      const isWinBank = won && !alreadyBanked;
+      const isFinalSave = alreadyBanked || !won;
+      let claim: { winPaid: number; finalPaid: number } | null = null;
+      if (args.runId) {
+        await db
+          .insert(schema.level5RunClaims)
+          .values({ playerKey: args.playerKey, runId: args.runId })
+          .onConflictDoNothing();
+        const claimRows = await db
+          .select()
+          .from(schema.level5RunClaims)
+          .where(eq(schema.level5RunClaims.runId, args.runId))
+          .limit(1);
+        claim = claimRows[0] ?? null;
+      }
+      const refused =
+        claim != null &&
+        ((isWinBank && claim.winPaid === 1) ||
+          (isFinalSave && claim.finalPaid === 1));
+      if (refused) {
+        return {
+          coinsAwarded: 0,
+          sparkleAwarded: 0,
+          crownAwarded: 0,
+          vaultSaved: 0,
+          balance: player.coins,
+          level5Best: player.level5Best,
+          level5Wins: player.level5Wins,
+        };
+      }
+      const bonusAward = won
+        ? Math.floor(
+            Math.max(
+              0,
+              Math.min(args.score, BONUS_CAPS[player.difficulty]) -
+                WIN_GOALS[player.difficulty],
+            ) / 100,
+          ) * 5
+        : 0;
+      // Accessory perks, checked against what's actually equipped.
+      const perkAccessories = await getAccessories(db, args.playerKey);
+      const crownOn = perkAccessories.some(
+        (a) => a.key === "golden-crown" && a.equipped,
+      );
+      const sparkleOn = perkAccessories.some(
+        (a) => a.key === "sparkle-trail" && a.equipped,
+      );
+      // Golden Crown: +5 on the win prize, paid with the win bank.
+      const crownAwarded = won && !alreadyBanked && crownOn ? 5 : 0;
+      // Sparkle Coin Trail: +1 per full 10 save-coins collected,
+      // paid once when the run ENDS — never on the mid-run win bank.
+      const sparkleAwarded =
+        sparkleOn && (alreadyBanked || !won)
+          ? Math.floor((args.saveCoinsCollected ?? 0) / 10)
+          : 0;
+      const awarded =
+        (alreadyBanked
+          ? bonusAward
+          : won
+            ? player.difficulty === "advanced"
+              ? 45
+              : 35
+            : args.invitationsAnswered) +
+        crownAwarded +
+        sparkleAwarded;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          level5Best: sql`max(${schema.players.level5Best}, ${args.score})`,
+          level5Wins: sql`${schema.players.level5Wins} + ${won && !alreadyBanked ? 1 : 0}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          level5Best: schema.players.level5Best,
+          level5Wins: schema.players.level5Wins,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordLevel5Result: update returned no rows");
+      // The payment landed: mark this run's claim so a retry of the
+      // same call is refused above instead of paying twice.
+      if (args.runId && claim) {
+        await db
+          .update(schema.level5RunClaims)
+          .set({
+            ...(isWinBank ? { winPaid: 1 } : {}),
+            ...(isFinalSave ? { finalPaid: 1 } : {}),
+          })
+          .where(eq(schema.level5RunClaims.runId, args.runId));
+      }
+      // The "Weekend done!" Vault save lands here — on the run's
+      // final save only, after the claim flag is set, so a retried
+      // call (refused above) can never credit it twice. It is a real
+      // Vault deposit: balance up, an activity entry, and any
+      // milestone prizes the new balance earns.
+      let vaultSaved = 0;
+      let balance = row.coins;
+      if (isFinalSave && (args.vaultSaveCoins ?? 0) > 0) {
+        vaultSaved = args.vaultSaveCoins ?? 0;
+        await db
+          .update(schema.players)
+          .set({
+            vaultCoins: sql`${schema.players.vaultCoins} + ${vaultSaved}`,
+            vaultLastAccrual: player.vaultLastAccrual ?? new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.players.playerKey, args.playerKey));
+        await logVaultTransaction(
+          db,
+          args.playerKey,
+          "Temptation Trip · Saved from leftover fun budget",
+          vaultSaved,
+        );
+        await awardMilestones(db, args.playerKey);
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        balance = fresh.coins;
+      }
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        sparkleAwarded,
+        crownAwarded,
+        vaultSaved,
+        balance,
+        level5Best: row.level5Best,
+        level5Wins: row.level5Wins,
+      };
+    },
+  }),
+
+  recordLevel6Result: defineAction({
+    description:
+      "Records a finished Level 6 House Hunt run: the player drives their roadmap car down their own street at golden hour (the street sign wears the name from their saved ZIP code) and pulls over to inspect three homes for sale against their pre-approval budget (Beginner $550,000 / Intermediate $520,000 / Advanced $500,000 — the max home price). Signing a house that fits the pre-approval with at least $10,000 of cushion left (accepted price plus closing costs within budget) — or covering the over-budget gap from the Vault via payLevel6VaultGap — AND reaching the points target (150 / 200 / 250 by difficulty) wins and banks a flat 35 wallet coins (45 on Advanced); the server counts a win only when the client reports a fitting house was actually signed (signed=true) and a score at or over the target, so a win can't be claimed without the signing moment or the points. Reaching the win banks the prize at the signing moment, and after the receipt the player may continue into a Bonus Reward of quick YES/NO open-house rounds toward a points cap of 500 at every difficulty (the shorter cap Vonya picked for Levels 3, 4 and 5 — the 1,000 cap is retired). The Bonus Reward's final score is saved with alreadyBanked=true, which pays the bonus earnings exactly once, at the end of the run: 5 wallet coins per full 100 bonus points scored beyond the win-goal score (max 15 / 15 / 10), kept however the Bonus Reward ended; it never re-pays the win prize or counts a second win, so a duplicate win claim is refused by construction. A non-win banks 1 wallet coin per smart decision (an inspected house, a declined realtor pitch, a walked-away house that didn't fit, a smart call in the Bonus Reward). Accessory perks (only while equipped, checked server-side): the Golden Crown adds +5 to the win prize, paid with the win bank; the Sparkle Coin Trail pays +1 wallet coin per full 10 smart decisions, paid once when the run ends (on the alreadyBanked final save for a win, or on the single final call for a non-win) — never on the mid-run win bank.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      // Smart decisions this run — the non-win payout count and the
+      // Sparkle Coin Trail's collection count.
+      smartDecisions: z.number().int().min(0).max(500),
+      score: z.number().int().min(0).max(100000),
+      won: z.boolean(),
+      // The win is signing-based: the client reports the player
+      // signed for a house that fit the pre-approval with cushion
+      // (or covered the gap from the Vault). The server requires
+      // it so a win can't be claimed without the signing moment.
+      signed: z.boolean(),
+      // Per-run token the client generates when the hunt starts.
+      // The win bank and the run's final payment each land at most
+      // once per runId (tracked in level6_run_claims): a retried or
+      // replayed call with the same runId is refused — it pays
+      // nothing and counts no second win.
+      runId: z.string().min(8).max(80).optional(),
+      // Bonus phase only: the win was already banked at signing,
+      // so this final call never pays the win prize a second time
+      // or counts a second win — it saves the final best score and
+      // pays the bonus-phase earnings once, at run end.
+      alreadyBanked: z.boolean().optional(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      sparkleAwarded: z.number(),
+      crownAwarded: z.number(),
+      balance: z.number(),
+      level6Best: z.number(),
+      level6Wins: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // The win is signing-plus-points: a fitting house signed AND
+      // the points target reached (150 / 200 / 250) — the client
+      // enforces the walk, the budgets, the cushion and the gap
+      // cover; the server validates the two numbers a win claim
+      // stands on. Bonus cap is 500 at every difficulty (Vonya's
+      // call for Levels 3–6: the 1,000-point bonus ran too long);
+      // Levels 1–2 keep their own 1,000 cap in their record actions.
+      const WIN_GOALS = { beginner: 150, intermediate: 200, advanced: 250 } as const;
+      const BONUS_CAPS = { beginner: 500, intermediate: 500, advanced: 500 } as const;
+      const won =
+        args.won && args.signed && args.score >= WIN_GOALS[player.difficulty];
+      const alreadyBanked = args.alreadyBanked === true;
+      // Duplicate-claim guard: with a runId, the win bank pays at
+      // most once per run and the run's final payment (the
+      // alreadyBanked save after a win, or a non-win's single save)
+      // pays at most once per run. Claim the run row first (unique
+      // runId) — the same claim-first pattern as Level 5's run
+      // claims — then read its flags.
+      const isWinBank = won && !alreadyBanked;
+      const isFinalSave = alreadyBanked || !won;
+      let claim: { winPaid: number; finalPaid: number } | null = null;
+      if (args.runId) {
+        await db
+          .insert(schema.level6RunClaims)
+          .values({ playerKey: args.playerKey, runId: args.runId })
+          .onConflictDoNothing();
+        const claimRows = await db
+          .select()
+          .from(schema.level6RunClaims)
+          .where(eq(schema.level6RunClaims.runId, args.runId))
+          .limit(1);
+        claim = claimRows[0] ?? null;
+      }
+      const refused =
+        claim != null &&
+        ((isWinBank && claim.winPaid === 1) ||
+          (isFinalSave && claim.finalPaid === 1));
+      if (refused) {
+        return {
+          coinsAwarded: 0,
+          sparkleAwarded: 0,
+          crownAwarded: 0,
+          balance: player.coins,
+          level6Best: player.level6Best,
+          level6Wins: player.level6Wins,
+        };
+      }
+      const bonusAward = won
+        ? Math.floor(
+            Math.max(
+              0,
+              Math.min(args.score, BONUS_CAPS[player.difficulty]) -
+                WIN_GOALS[player.difficulty],
+            ) / 100,
+          ) * 5
+        : 0;
+      // Accessory perks, checked against what's actually equipped.
+      const perkAccessories = await getAccessories(db, args.playerKey);
+      const crownOn = perkAccessories.some(
+        (a) => a.key === "golden-crown" && a.equipped,
+      );
+      const sparkleOn = perkAccessories.some(
+        (a) => a.key === "sparkle-trail" && a.equipped,
+      );
+      // Golden Crown: +5 on the win prize, paid with the win bank.
+      const crownAwarded = won && !alreadyBanked && crownOn ? 5 : 0;
+      // Sparkle Coin Trail: +1 per full 10 smart decisions, paid
+      // once when the run ENDS — never on the mid-run win bank.
+      const sparkleAwarded =
+        sparkleOn && (alreadyBanked || !won)
+          ? Math.floor(args.smartDecisions / 10)
+          : 0;
+      const awarded =
+        (alreadyBanked
+          ? bonusAward
+          : won
+            ? player.difficulty === "advanced"
+              ? 45
+              : 35
+            : args.smartDecisions) +
+        crownAwarded +
+        sparkleAwarded;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          level6Best: sql`max(${schema.players.level6Best}, ${args.score})`,
+          level6Wins: sql`${schema.players.level6Wins} + ${won && !alreadyBanked ? 1 : 0}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          level6Best: schema.players.level6Best,
+          level6Wins: schema.players.level6Wins,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordLevel6Result: update returned no rows");
+      // The payment landed: mark this run's claim so a retry of the
+      // same call is refused above instead of paying twice.
+      if (args.runId && claim) {
+        await db
+          .update(schema.level6RunClaims)
+          .set({
+            ...(isWinBank ? { winPaid: 1 } : {}),
+            ...(isFinalSave ? { finalPaid: 1 } : {}),
+          })
+          .where(eq(schema.level6RunClaims.runId, args.runId));
+      }
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        sparkleAwarded,
+        crownAwarded,
+        balance: row.coins,
+        level6Best: row.level6Best,
+        level6Wins: row.level6Wins,
+      };
+    },
+  }),
+
+  recordLevel7Result: defineAction({
+    description:
+      "Records a finished Level 7 Credit Comeback run: at the bright Credit Comeback Center (a credit-union office), Vonya catches falling credit cards and statements under a big score meter — good moves (on-time payments, balances under 30% of the limit, old cards in good standing, limit increases, fixed disputes) earn points instantly, while catching a bad card (late payment, maxed-out card, mystery collection, hard inquiry spam) opens its card so the player picks a smart fix (+25) or leaves it (−15 points and 1 strike); a bad card that reaches the floor unanswered dings the score −10 points, and 3 strikes end the run. Reaching the points target (150 / 200 / 250 by difficulty) with fewer than 3 strikes wins and banks a flat 35 wallet coins (45 on Advanced); the server counts a win only when the reported score is at or over the target AND the reported strikes are under 3, so a win can't be claimed short of the points or after the third strike. Reaching the win banks the prize at the crossing moment, and the run continues into a Bonus Reward of quick YES/NO credit-smart rounds (+40 per smart call) and golden Bonus Checks (+100); the regular round's score is capped at 1,000 points at every difficulty, and the Bonus Reward phase counts at most 500 points past the goal (Vonya's caps for Level 7, Nov 24, 2026 — Levels 3–6 keep their 500 total cap). The Bonus Reward's final score is saved with alreadyBanked=true, which pays the bonus earnings exactly once, at the end of the run: 5 wallet coins per full 100 bonus points scored beyond the win-goal score, counting at most 500 bonus points (max 25), kept however the Bonus Reward ended; it never re-pays the win prize or counts a second win, so a duplicate win claim is refused by construction. A non-win banks 1 wallet coin per good move caught. Accessory perks (only while equipped, checked server-side): the Golden Crown adds +5 to the win prize, paid with the win bank; the Sparkle Coin Trail pays +1 wallet coin per full 10 good moves caught, paid once when the run ends (on the alreadyBanked final save for a win, or on the single final call for a non-win) — never on the mid-run win bank.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      // Good moves caught this run (good cards caught, smart fixes,
+      // and smart decision-moment picks) — the non-win payout count
+      // and the Sparkle Coin Trail's collection count.
+      goodMoves: z.number().int().min(0).max(5000),
+      score: z.number().int().min(0).max(100000),
+      // Strikes taken in the main run (leaving a bad card unfixed).
+      // A win requires fewer than 3 — the run ends at the third.
+      strikes: z.number().int().min(0).max(3),
+      won: z.boolean(),
+      // Per-run token the client generates when the run starts.
+      // The win bank and the run's final payment each land at most
+      // once per runId (tracked in level7_run_claims): a retried or
+      // replayed call with the same runId is refused — it pays
+      // nothing and counts no second win.
+      runId: z.string().min(8).max(80).optional(),
+      // Bonus phase only: the win was already banked when the score
+      // crossed the target, so this final call never pays the win
+      // prize a second time or counts a second win — it saves the
+      // final best score and pays the bonus-phase earnings once, at
+      // run end.
+      alreadyBanked: z.boolean().optional(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      sparkleAwarded: z.number(),
+      crownAwarded: z.number(),
+      balance: z.number(),
+      level7Best: z.number(),
+      level7Wins: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // The win is points with a clean sheet: the points target
+      // reached (150 / 200 / 250) AND fewer than 3 strikes — the
+      // client enforces the falling cards, the fixes, and the
+      // decision moments; the server validates the two numbers a
+      // win claim stands on. Caps (Vonya's call for Level 7,
+      // Nov 24, 2026): the regular round's score caps at 1,000
+      // points at every difficulty, and the Bonus Reward phase
+      // counts at most 500 points past the goal toward bonus coins.
+      // Levels 3–6 keep their own 500 total cap in their record
+      // actions; Levels 1–2 keep their 1,000 cap.
+      const WIN_GOALS = { beginner: 150, intermediate: 200, advanced: 250 } as const;
+      const SCORE_CAP = 1000;
+      const BONUS_POINTS_CAP = 500;
+      // The score this call may stand on: never above the regular
+      // round's 1,000-point cap, however the run ended.
+      const cappedScore = Math.min(args.score, SCORE_CAP);
+      const won =
+        args.won &&
+        args.score >= WIN_GOALS[player.difficulty] &&
+        args.strikes < 3;
+      const alreadyBanked = args.alreadyBanked === true;
+      // Duplicate-claim guard: with a runId, the win bank pays at
+      // most once per run and the run's final payment (the
+      // alreadyBanked save after a win, or a non-win's single save)
+      // pays at most once per run. Claim the run row first (unique
+      // runId) — the same claim-first pattern as Level 4's run
+      // claims — then read its flags.
+      const isWinBank = won && !alreadyBanked;
+      const isFinalSave = alreadyBanked || !won;
+      let claim: { winPaid: number; finalPaid: number } | null = null;
+      if (args.runId) {
+        await db
+          .insert(schema.level7RunClaims)
+          .values({ playerKey: args.playerKey, runId: args.runId })
+          .onConflictDoNothing();
+        const claimRows = await db
+          .select()
+          .from(schema.level7RunClaims)
+          .where(eq(schema.level7RunClaims.runId, args.runId))
+          .limit(1);
+        claim = claimRows[0] ?? null;
+      }
+      const refused =
+        claim != null &&
+        ((isWinBank && claim.winPaid === 1) ||
+          (isFinalSave && claim.finalPaid === 1));
+      if (refused) {
+        return {
+          coinsAwarded: 0,
+          sparkleAwarded: 0,
+          crownAwarded: 0,
+          balance: player.coins,
+          level7Best: player.level7Best,
+          level7Wins: player.level7Wins,
+        };
+      }
+      // Bonus earnings: 5 coins per full 100 points past the goal,
+      // counting at most the Bonus Reward's 500 points past the goal
+      // (max 25), on the score as capped at the regular round's
+      // 1,000-point cap.
+      const bonusAward = won
+        ? Math.floor(
+            Math.min(
+              Math.max(0, cappedScore - WIN_GOALS[player.difficulty]),
+              BONUS_POINTS_CAP,
+            ) / 100,
+          ) * 5
+        : 0;
+      // Accessory perks, checked against what's actually equipped.
+      const perkAccessories = await getAccessories(db, args.playerKey);
+      const crownOn = perkAccessories.some(
+        (a) => a.key === "golden-crown" && a.equipped,
+      );
+      const sparkleOn = perkAccessories.some(
+        (a) => a.key === "sparkle-trail" && a.equipped,
+      );
+      // Golden Crown: +5 on the win prize, paid with the win bank.
+      const crownAwarded = won && !alreadyBanked && crownOn ? 5 : 0;
+      // Sparkle Coin Trail: +1 per full 10 good moves caught, paid
+      // once when the run ENDS — never on the mid-run win bank.
+      const sparkleAwarded =
+        sparkleOn && (alreadyBanked || !won)
+          ? Math.floor(args.goodMoves / 10)
+          : 0;
+      const awarded =
+        (alreadyBanked
+          ? bonusAward
+          : won
+            ? player.difficulty === "advanced"
+              ? 45
+              : 35
+            : args.goodMoves) +
+        crownAwarded +
+        sparkleAwarded;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          level7Best: sql`max(${schema.players.level7Best}, ${cappedScore})`,
+          level7Wins: sql`${schema.players.level7Wins} + ${won && !alreadyBanked ? 1 : 0}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          level7Best: schema.players.level7Best,
+          level7Wins: schema.players.level7Wins,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordLevel7Result: update returned no rows");
+      // The payment landed: mark this run's claim so a retry of the
+      // same call is refused above instead of paying twice.
+      if (args.runId && claim) {
+        await db
+          .update(schema.level7RunClaims)
+          .set({
+            ...(isWinBank ? { winPaid: 1 } : {}),
+            ...(isFinalSave ? { finalPaid: 1 } : {}),
+          })
+          .where(eq(schema.level7RunClaims.runId, args.runId));
+      }
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        sparkleAwarded,
+        crownAwarded,
+        balance: row.coins,
+        level7Best: row.level7Best,
+        level7Wins: row.level7Wins,
+      };
+    },
+  }),
+
+  recordLevel8Result: defineAction({
+    description:
+      "Records a finished Level 8 Grow Your Money run — the FINAL stop on the Smart Money Roadmap, at the sunny Money Garden, where Vonya invests her first $100: good investment chances drift down and she catches them (Dividend Coin +25 points, Steady Growth +30, rare golden Compound Bonus +40), while catching a hype trap (Hot Tip Stock, High-Fee Fund, Get-Rich-Quick Scheme) opens a fix-it sheet with a kind Vonya tip — the smart call pays +25, the hype call costs −15 points (and 1 strike on the two money-losing traps); a trap that reaches the floor costs −10 points, and 3 strikes end the run. Two or three $100 decision moments pause the run (split the $100 diversified, stay invested through a dip, pick the low fee). Reaching the points target (150 / 200 / 250 by difficulty) with fewer than 3 strikes wins and banks a flat 35 wallet coins (45 on Advanced); the server counts a win only when the reported score is at or over the target AND the reported strikes are under 3, so a win can't be claimed short of the points or after the third strike. Reaching the win banks the prize at the crossing moment, and the run continues into a Bonus Reward of quick YES/NO investment rounds (+40 per smart call) and golden Bonus Checks (+100); the whole run's score is capped at 500 points (the Levels 3–6 total-cap pattern), so the Bonus Reward counts at most 500 − target points past the goal toward bonus coins. The Bonus Reward's final score is saved with alreadyBanked=true, which pays the bonus earnings exactly once, at the end of the run: 5 wallet coins per full 100 points scored beyond the win-goal score, counted on the score as capped at 500 (a 900-point final pays exactly what a 500-point final pays), kept however the Bonus Reward ended; it never re-pays the win prize or counts a second win, so a duplicate win claim is refused by construction. A non-win banks 1 wallet coin per good catch. Accessory perks (only while equipped, checked server-side): the Golden Crown adds +5 to the win prize, paid with the win bank; the Sparkle Coin Trail pays +1 wallet coin per full 10 good catches, paid once when the run ends (on the alreadyBanked final save for a win, or on the single final call for a non-win) — never on the mid-run win bank.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      // Good catches this run (good chances caught, smart trap
+      // fixes, and smart decision-moment picks) — the non-win
+      // payout count and the Sparkle Coin Trail's collection count.
+      goodMoves: z.number().int().min(0).max(5000),
+      score: z.number().int().min(0).max(100000),
+      // Strikes taken in the main run (falling for a hype trap).
+      // A win requires fewer than 3 — the run ends at the third.
+      strikes: z.number().int().min(0).max(3),
+      won: z.boolean(),
+      // Per-run token the client generates when the run starts.
+      // The win bank and the run's final payment each land at most
+      // once per runId (tracked in level8_run_claims): a retried or
+      // replayed call with the same runId is refused — it pays
+      // nothing and counts no second win.
+      runId: z.string().min(8).max(80).optional(),
+      // Bonus phase only: the win was already banked when the score
+      // crossed the target, so this final call never pays the win
+      // prize a second time or counts a second win — it saves the
+      // final best score and pays the bonus-phase earnings once, at
+      // run end.
+      alreadyBanked: z.boolean().optional(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      sparkleAwarded: z.number(),
+      crownAwarded: z.number(),
+      balance: z.number(),
+      level8Best: z.number(),
+      level8Wins: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // The win is points with a clean sheet: the points target
+      // reached (150 / 200 / 250) AND fewer than 3 strikes — the
+      // client enforces the falling chances, the trap sheets, and
+      // the decision moments; the server validates the two numbers
+      // a win claim stands on. Cap (the Levels 3–6 pattern): the
+      // whole run's score caps at 500 points, so the Bonus Reward
+      // counts at most 500 − target points past the goal toward
+      // bonus coins, however high the reported final climbs.
+      const WIN_GOALS = { beginner: 150, intermediate: 200, advanced: 250 } as const;
+      const SCORE_CAP = 500;
+      // The score this call may stand on: never above the run's
+      // 500-point cap, however the run ended.
+      const cappedScore = Math.min(args.score, SCORE_CAP);
+      const won =
+        args.won &&
+        args.score >= WIN_GOALS[player.difficulty] &&
+        args.strikes < 3;
+      const alreadyBanked = args.alreadyBanked === true;
+      // Duplicate-claim guard: with a runId, the win bank pays at
+      // most once per run and the run's final payment (the
+      // alreadyBanked save after a win, or a non-win's single save)
+      // pays at most once per run. Claim the run row first (unique
+      // runId) — the same claim-first pattern as Level 4's run
+      // claims — then read its flags.
+      const isWinBank = won && !alreadyBanked;
+      const isFinalSave = alreadyBanked || !won;
+      let claim: { winPaid: number; finalPaid: number } | null = null;
+      if (args.runId) {
+        await db
+          .insert(schema.level8RunClaims)
+          .values({ playerKey: args.playerKey, runId: args.runId })
+          .onConflictDoNothing();
+        const claimRows = await db
+          .select()
+          .from(schema.level8RunClaims)
+          .where(eq(schema.level8RunClaims.runId, args.runId))
+          .limit(1);
+        claim = claimRows[0] ?? null;
+      }
+      const refused =
+        claim != null &&
+        ((isWinBank && claim.winPaid === 1) ||
+          (isFinalSave && claim.finalPaid === 1));
+      if (refused) {
+        return {
+          coinsAwarded: 0,
+          sparkleAwarded: 0,
+          crownAwarded: 0,
+          balance: player.coins,
+          level8Best: player.level8Best,
+          level8Wins: player.level8Wins,
+        };
+      }
+      // Bonus earnings: 5 coins per full 100 points past the goal,
+      // counted on the score as capped at the run's 500-point cap.
+      const bonusAward = won
+        ? Math.floor(
+            Math.max(0, cappedScore - WIN_GOALS[player.difficulty]) / 100,
+          ) * 5
+        : 0;
+      // Accessory perks, checked against what's actually equipped.
+      const perkAccessories = await getAccessories(db, args.playerKey);
+      const crownOn = perkAccessories.some(
+        (a) => a.key === "golden-crown" && a.equipped,
+      );
+      const sparkleOn = perkAccessories.some(
+        (a) => a.key === "sparkle-trail" && a.equipped,
+      );
+      // Golden Crown: +5 on the win prize, paid with the win bank.
+      const crownAwarded = won && !alreadyBanked && crownOn ? 5 : 0;
+      // Sparkle Coin Trail: +1 per full 10 good catches, paid
+      // once when the run ENDS — never on the mid-run win bank.
+      const sparkleAwarded =
+        sparkleOn && (alreadyBanked || !won)
+          ? Math.floor(args.goodMoves / 10)
+          : 0;
+      const awarded =
+        (alreadyBanked
+          ? bonusAward
+          : won
+            ? player.difficulty === "advanced"
+              ? 45
+              : 35
+            : args.goodMoves) +
+        crownAwarded +
+        sparkleAwarded;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          level8Best: sql`max(${schema.players.level8Best}, ${cappedScore})`,
+          level8Wins: sql`${schema.players.level8Wins} + ${won && !alreadyBanked ? 1 : 0}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          level8Best: schema.players.level8Best,
+          level8Wins: schema.players.level8Wins,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordLevel8Result: update returned no rows");
+      // The payment landed: mark this run's claim so a retry of the
+      // same call is refused above instead of paying twice.
+      if (args.runId && claim) {
+        await db
+          .update(schema.level8RunClaims)
+          .set({
+            ...(isWinBank ? { winPaid: 1 } : {}),
+            ...(isFinalSave ? { finalPaid: 1 } : {}),
+          })
+          .where(eq(schema.level8RunClaims.runId, args.runId));
+      }
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        sparkleAwarded,
+        crownAwarded,
+        balance: row.coins,
+        level8Best: row.level8Best,
+        level8Wins: row.level8Wins,
+      };
+    },
+  }),
+
+  awardGift: defineAction({
+    description:
+      "Saves a gift of giving the player caught in Level 2's Bonus Reward — a pie, cookie, or cake dessert — to their account. Gifts wait in the Vault's Gifts to Give section; giving one to another player opens when Friends arrives at the public launch, so this only records the earned gift and returns the player's counts by kind.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      giftKey: z.enum(["pie", "cookie", "cake"]),
+    }),
+    response: z.object({
+      gifts: z.object({ pie: z.number(), cookie: z.number(), cake: z.number() }),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      await db.insert(schema.playerGifts).values({
+        playerKey: args.playerKey,
+        giftKey: args.giftKey,
+      });
+      const gifts = await getGiftCounts(db, args.playerKey);
+      ctx.invalidateQueries();
+      return { gifts };
+    },
+  }),
+
+  awardCarAccessory: defineAction({
+    description:
+      "Saves a car accessory the player earned in Level 3's Bonus Reward — Tinted Windows, Gold Rims, or a Spoiler, won at point marks past the goal. Accessories are kept in the Vault's Car Accessories section and dress up the player's roadmap car. Earning the same accessory twice changes nothing (no duplicates), so replays and repeat calls are harmless.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      accessoryKey: z.enum(["tinted-windows", "gold-rims", "spoiler"]),
+    }),
+    response: z.object({
+      carAccessories: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const owned = await getCarAccessories(db, args.playerKey);
+      if (!owned.includes(args.accessoryKey)) {
+        await db
+          .insert(schema.playerCarAccessories)
+          .values({ playerKey: args.playerKey, accessoryKey: args.accessoryKey })
+          .onConflictDoNothing();
+      }
+      const carAccessories = await getCarAccessories(db, args.playerKey);
+      ctx.invalidateQueries();
+      return { carAccessories };
+    },
+  }),
+
+  payLevel3VaultGap: defineAction({
+    description:
+      "Pays the over-budget gap on a negotiated Level 3 signing out of the player's Vault coins (the client prices the gap at 1 coin per $500, rounded up, from the negotiated true-cost-with-the-loan versus the difficulty budget). The debit is server-verified against the real Vault balance with the Vault's atomic conditional-update pattern, and it is keyed by a per-run, per-car coverId: the cover row is claimed first, so a retried or replayed call with the same coverId returns alreadyPaid and never charges twice. A successful debit is also written to the player's Vault transaction history, labeled with the car (e.g. 'Level 3 · Dream Cruiser VX1 gap payment') for exactly the coins charged, so the payment shows in the Vault's activity list and on the run's sales receipt with the same amount everywhere. Fails cleanly — claiming nothing — when the Vault balance can't cover the coins, so the player can be offered the work-harder path instead.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      coverId: z.string().min(8).max(80),
+      coins: z.number().int().min(1).max(10000),
+      // The car being signed for — used only for the history label.
+      carName: z.string().min(1).max(60).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      alreadyPaid: z.boolean(),
+      charged: z.number(),
+      vaultCoins: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // Already covered? A retry of a payment that landed returns
+      // success without charging again.
+      const existing = await db
+        .select()
+        .from(schema.level3VaultCovers)
+        .where(eq(schema.level3VaultCovers.coverId, args.coverId))
+        .limit(1);
+      if (existing[0]) {
+        return {
+          ok: true,
+          alreadyPaid: true,
+          charged: 0,
+          vaultCoins: player.vaultCoins,
+          error: null,
+        };
+      }
+      // Claim the coverId first (unique): only the call that inserts
+      // the row goes on to charge, so concurrent retries can't both
+      // debit the Vault.
+      const claimed = await db
+        .insert(schema.level3VaultCovers)
+        .values({ playerKey: args.playerKey, coverId: args.coverId, coins: args.coins })
+        .onConflictDoNothing()
+        .returning({ id: schema.level3VaultCovers.id });
+      if (!claimed[0]) {
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        return {
+          ok: true,
+          alreadyPaid: true,
+          charged: 0,
+          vaultCoins: fresh.vaultCoins,
+          error: null,
+        };
+      }
+      // Atomic conditional debit: lands only when the Vault covers it.
+      const debited = await db
+        .update(schema.players)
+        .set({
+          vaultCoins: sql`${schema.players.vaultCoins} - ${args.coins}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.vaultCoins, args.coins),
+          ),
+        )
+        .returning({ vaultCoins: schema.players.vaultCoins });
+      const row = debited[0];
+      if (!row) {
+        // Not enough saved — release the claim so a later, smaller
+        // payment (e.g. after work-harder credit) can use this cover.
+        await db
+          .delete(schema.level3VaultCovers)
+          .where(eq(schema.level3VaultCovers.coverId, args.coverId));
+        return {
+          ok: false,
+          alreadyPaid: false,
+          charged: 0,
+          vaultCoins: player.vaultCoins,
+          error: `Your Vault holds ${player.vaultCoins} coins — that's not enough to cover this gap. No coins were taken.`,
+        };
+      }
+      // The payment lands in the Vault's transaction history with
+      // the exact amount charged — written only here, on the one
+      // path that actually debits, so a retry (alreadyPaid above)
+      // can never log it twice.
+      await logVaultTransaction(
+        db,
+        args.playerKey,
+        `Level 3 · ${args.carName ?? "Car"} gap payment`,
+        -args.coins,
+      );
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        alreadyPaid: false,
+        charged: args.coins,
+        vaultCoins: row.vaultCoins,
+        error: null,
+      };
+    },
+  }),
+
+  saveGarageCar: defineAction({
+    description:
+      "Saves a car the player signed for in Level 3 to their Garage in the Vault — the car, its shiny keys, and the full sales-receipt totals (sticker, tax & fees, insurance, upkeep, add-ons, down payment, negotiated rate, interest and monthly payment when there was a loan, Vault coins paid when the cover was used, and the final true cost). The save is keyed by the run's unique token, so a retried save for the same run is a no-op instead of a duplicate car. The car is kept so a later level can offer a trade-in; there is no trade-in mechanic yet.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      runKey: z.string().min(8).max(80),
+      carKey: z.string().min(1).max(40),
+      carName: z.string().min(1).max(60),
+      sticker: z.number().int().min(0).max(10000000),
+      taxFees: z.number().int().min(0).max(10000000),
+      insurance: z.number().int().min(0).max(10000000),
+      upkeep: z.number().int().min(0).max(10000000),
+      upkeepLabel: z.string().min(1).max(40),
+      electric: z.boolean(),
+      addonsTotal: z.number().int().min(0).max(10000000),
+      downPayment: z.number().int().min(0).max(10000000),
+      loanRate: z.number().min(0).max(100).nullable(),
+      interest: z.number().int().min(0).max(10000000),
+      monthlyPayment: z.number().int().min(0).max(1000000),
+      vaultCoinsPaid: z.number().int().min(0).max(10000),
+      finalTotal: z.number().int().min(0).max(10000000),
+      points: z.number().int().min(0).max(100000),
+    }),
+    response: z.object({
+      saved: z.boolean(),
+      garageCars: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const inserted = await db
+        .insert(schema.playerCars)
+        .values({
+          playerKey: args.playerKey,
+          runKey: args.runKey,
+          carKey: args.carKey,
+          carName: args.carName,
+          sticker: args.sticker,
+          taxFees: args.taxFees,
+          insurance: args.insurance,
+          upkeep: args.upkeep,
+          upkeepLabel: args.upkeepLabel,
+          electric: args.electric ? 1 : 0,
+          addonsTotal: args.addonsTotal,
+          downPayment: args.downPayment,
+          loanRate: args.loanRate,
+          interest: args.interest,
+          monthlyPayment: args.monthlyPayment,
+          vaultCoinsPaid: args.vaultCoinsPaid,
+          finalTotal: args.finalTotal,
+          points: args.points,
+        })
+        .onConflictDoNothing()
+        .returning({ id: schema.playerCars.id });
+      const cars = await getGarageCars(db, args.playerKey);
+      ctx.invalidateQueries();
+      return { saved: inserted.length > 0, garageCars: cars.map((c) => c.carKey) };
+    },
+  }),
+
+  payLevel6VaultGap: defineAction({
+    description:
+      "Pays the over-budget gap on a Level 6 House Hunt signing out of the player's Vault coins (the client prices the gap at 1 coin per $500, rounded up, from the accepted price plus closing costs versus the difficulty's pre-approval budget). The debit is server-verified against the real Vault balance with the Vault's atomic conditional-update pattern, and it is keyed by a per-run, per-house coverId: the cover row is claimed first, so a retried or replayed call with the same coverId returns alreadyPaid and never charges twice. A successful debit is also written to the player's Vault transaction history, labeled with the house (e.g. 'Level 6 · Roomy Ranch gap payment') for exactly the coins charged, so the payment shows in the Vault's activity list and on the run's sales receipt with the same amount everywhere. Fails cleanly — claiming nothing — when the Vault balance can't cover the coins, so the player can be offered the work-harder path instead.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      coverId: z.string().min(8).max(80),
+      coins: z.number().int().min(1).max(10000),
+      // The house being signed for — used only for the history label.
+      houseName: z.string().min(1).max(60).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      alreadyPaid: z.boolean(),
+      charged: z.number(),
+      vaultCoins: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      // Already covered? A retry of a payment that landed returns
+      // success without charging again.
+      const existing = await db
+        .select()
+        .from(schema.level6VaultCovers)
+        .where(eq(schema.level6VaultCovers.coverId, args.coverId))
+        .limit(1);
+      if (existing[0]) {
+        return {
+          ok: true,
+          alreadyPaid: true,
+          charged: 0,
+          vaultCoins: player.vaultCoins,
+          error: null,
+        };
+      }
+      // Claim the coverId first (unique): only the call that inserts
+      // the row goes on to charge, so concurrent retries can't both
+      // debit the Vault.
+      const claimed = await db
+        .insert(schema.level6VaultCovers)
+        .values({ playerKey: args.playerKey, coverId: args.coverId, coins: args.coins })
+        .onConflictDoNothing()
+        .returning({ id: schema.level6VaultCovers.id });
+      if (!claimed[0]) {
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        return {
+          ok: true,
+          alreadyPaid: true,
+          charged: 0,
+          vaultCoins: fresh.vaultCoins,
+          error: null,
+        };
+      }
+      // Atomic conditional debit: lands only when the Vault covers it.
+      const debited = await db
+        .update(schema.players)
+        .set({
+          vaultCoins: sql`${schema.players.vaultCoins} - ${args.coins}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.vaultCoins, args.coins),
+          ),
+        )
+        .returning({ vaultCoins: schema.players.vaultCoins });
+      const row = debited[0];
+      if (!row) {
+        // Not enough saved — release the claim so a later, smaller
+        // payment (e.g. after work-harder credit) can use this cover.
+        await db
+          .delete(schema.level6VaultCovers)
+          .where(eq(schema.level6VaultCovers.coverId, args.coverId));
+        return {
+          ok: false,
+          alreadyPaid: false,
+          charged: 0,
+          vaultCoins: player.vaultCoins,
+          error: `Your Vault holds ${player.vaultCoins} coins — that's not enough to cover this gap. No coins were taken.`,
+        };
+      }
+      // The payment lands in the Vault's transaction history with
+      // the exact amount charged — written only here, on the one
+      // path that actually debits, so a retry (alreadyPaid above)
+      // can never log it twice.
+      await logVaultTransaction(
+        db,
+        args.playerKey,
+        `Level 6 · ${args.houseName ?? "House"} gap payment`,
+        -args.coins,
+      );
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        alreadyPaid: false,
+        charged: args.coins,
+        vaultCoins: row.vaultCoins,
+        error: null,
+      };
+    },
+  }),
+
+  saveVaultHouse: defineAction({
+    description:
+      "Saves the house the player signed for in Level 6 to their Your Home keepsake section in the Vault — the house, its keys, and the full sales-receipt totals (list price, accepted price, down payment, closing costs, monthly payment, accepted upgrade costs, Vault coins paid when the gap cover was used, and the true cost to move in). The save is keyed by the run's unique token, so a retried save for the same run is a no-op instead of a duplicate home. The home is kept so a later level can offer a trade-in; there is no trade-in mechanic yet.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      runKey: z.string().min(8).max(80),
+      houseKey: z.string().min(1).max(40),
+      houseName: z.string().min(1).max(60),
+      listPrice: z.number().int().min(0).max(10000000),
+      price: z.number().int().min(0).max(10000000),
+      downPayment: z.number().int().min(0).max(10000000),
+      closingCosts: z.number().int().min(0).max(10000000),
+      monthlyPayment: z.number().int().min(0).max(1000000),
+      addonsTotal: z.number().int().min(0).max(10000000),
+      vaultCoinsPaid: z.number().int().min(0).max(10000),
+      trueCost: z.number().int().min(0).max(10000000),
+      points: z.number().int().min(0).max(100000),
+    }),
+    response: z.object({
+      saved: z.boolean(),
+      vaultHouses: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const inserted = await db
+        .insert(schema.playerHouses)
+        .values({
+          playerKey: args.playerKey,
+          runKey: args.runKey,
+          houseKey: args.houseKey,
+          houseName: args.houseName,
+          listPrice: args.listPrice,
+          price: args.price,
+          downPayment: args.downPayment,
+          closingCosts: args.closingCosts,
+          monthlyPayment: args.monthlyPayment,
+          addonsTotal: args.addonsTotal,
+          vaultCoinsPaid: args.vaultCoinsPaid,
+          trueCost: args.trueCost,
+          points: args.points,
+        })
+        .onConflictDoNothing()
+        .returning({ id: schema.playerHouses.id });
+      const houses = await getVaultHouses(db, args.playerKey);
+      ctx.invalidateQueries();
+      return { saved: inserted.length > 0, vaultHouses: houses.map((h) => h.houseKey) };
+    },
+  }),
+
+  claimRoadTripBonus: defineAction({
+    description:
+      "Pays the Smart Money Roadmap road trip bonus: +5 wallet coins the first time a player finishes a level (level 1, 2, 3, 4, 5, 6, 7, or 8), collected as the roadmap car drives to the next stop and picks up a money bag. Paid exactly once per stop — a per-player flag is set in the same atomic update, and the update only lands when that level has actually been won and the bonus is still unclaimed, so replays and repeat calls can never farm it. Calling again for an already-collected stop returns awarded 0 with alreadyClaimed true.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      level: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8)]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      awarded: z.number(),
+      alreadyClaimed: z.boolean(),
+      balance: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const wins =
+        args.level === 1
+          ? player.level1Wins
+          : args.level === 2
+            ? player.level2Wins
+            : args.level === 3
+              ? player.level3Wins
+              : args.level === 4
+                ? player.level4Wins
+                : args.level === 5
+                  ? player.level5Wins
+                  : args.level === 6
+                    ? player.level6Wins
+                    : args.level === 7
+                      ? player.level7Wins
+                      : player.level8Wins;
+      const claimed =
+        args.level === 1
+          ? player.roadBonusLevel1 === 1
+          : args.level === 2
+            ? player.roadBonusLevel2 === 1
+            : args.level === 3
+              ? player.roadBonusLevel3 === 1
+              : args.level === 4
+                ? player.roadBonusLevel4 === 1
+                : args.level === 5
+                  ? player.roadBonusLevel5 === 1
+                  : args.level === 6
+                    ? player.roadBonusLevel6 === 1
+                    : args.level === 7
+                      ? player.roadBonusLevel7 === 1
+                      : player.roadBonusLevel8 === 1;
+      if (claimed) {
+        return { ok: true, awarded: 0, alreadyClaimed: true, balance: player.coins, error: null };
+      }
+      if (wins <= 0) {
+        return {
+          ok: false,
+          awarded: 0,
+          alreadyClaimed: false,
+          balance: player.coins,
+          error: "Finish this level first — the money bag waits at the next stop once you've cleared it.",
+        };
+      }
+      // Atomic conditional award: the +5 and the claimed flag land
+      // together, and only while the flag is still 0 and the level has
+      // a recorded win — a racing second call matches no rows.
+      const flagCol =
+        args.level === 1
+          ? schema.players.roadBonusLevel1
+          : args.level === 2
+            ? schema.players.roadBonusLevel2
+            : args.level === 3
+              ? schema.players.roadBonusLevel3
+              : args.level === 4
+                ? schema.players.roadBonusLevel4
+                : args.level === 5
+                  ? schema.players.roadBonusLevel5
+                  : args.level === 6
+                    ? schema.players.roadBonusLevel6
+                    : args.level === 7
+                      ? schema.players.roadBonusLevel7
+                      : schema.players.roadBonusLevel8;
+      const winsCol =
+        args.level === 1
+          ? schema.players.level1Wins
+          : args.level === 2
+            ? schema.players.level2Wins
+            : args.level === 3
+              ? schema.players.level3Wins
+              : args.level === 4
+                ? schema.players.level4Wins
+                : args.level === 5
+                  ? schema.players.level5Wins
+                  : args.level === 6
+                    ? schema.players.level6Wins
+                    : args.level === 7
+                      ? schema.players.level7Wins
+                      : schema.players.level8Wins;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + 5`,
+          ...(args.level === 1
+            ? { roadBonusLevel1: 1 }
+            : args.level === 2
+              ? { roadBonusLevel2: 1 }
+              : args.level === 3
+                ? { roadBonusLevel3: 1 }
+                : args.level === 4
+                  ? { roadBonusLevel4: 1 }
+                  : args.level === 5
+                    ? { roadBonusLevel5: 1 }
+                    : args.level === 6
+                      ? { roadBonusLevel6: 1 }
+                      : args.level === 7
+                        ? { roadBonusLevel7: 1 }
+                        : { roadBonusLevel8: 1 }),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            eq(flagCol, 0),
+            gte(winsCol, 1),
+          ),
+        )
+        .returning({ coins: schema.players.coins });
+      const row = updated[0];
+      if (!row) {
+        // Lost a race with a concurrent claim — treat as already claimed.
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        return { ok: true, awarded: 0, alreadyClaimed: true, balance: fresh.coins, error: null };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, awarded: 5, alreadyClaimed: false, balance: row.coins, error: null };
+    },
+  }),
+
+  chargeExercise: defineAction({
+    description:
+      "Charges the coin entry fee for a paid brain-exercise round (pro packs). Fails cleanly when the balance is too low.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      exercise: z.enum(["memory-plus", "money-math-pro"]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      charged: z.number(),
+      balance: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const unlocked = await getUnlockKeys(db, args.playerKey);
+      const packKey = args.exercise;
+      if (!unlocked.includes(packKey)) {
+        return {
+          ok: false,
+          charged: 0,
+          balance: player.coins,
+          error: "Unlock this pack first.",
+        };
+      }
+      const have = await ensureSettings(db);
+      const costKey =
+        args.exercise === "memory-plus"
+          ? "cost_memory_plus_round"
+          : "cost_money_math_pro_round";
+      const cost = Math.max(0, Math.round(Number(have.get(costKey)) || 0));
+      // Atomic conditional charge: the UPDATE only lands when the balance
+      // covers the cost, so concurrent charges can't overdraw the wallet.
+      const charged = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} - ${cost}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.coins, cost),
+          ),
+        )
+        .returning({ coins: schema.players.coins });
+      const row = charged[0];
+      if (!row) {
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        return {
+          ok: false,
+          charged: 0,
+          balance: fresh.coins,
+          error: "Not enough coins for this round — play a free exercise or Level 1 to earn more.",
+        };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, charged: cost, balance: row.coins, error: null };
+    },
+  }),
+
+  recordExerciseResult: defineAction({
+    description:
+      "Records a finished brain-exercise round and awards its coins: memory match pays for efficient play, the coin-counting drill pays per correct answer, and a completed Money Words Crossword pays a flat 15. A match game where the player flipped the Bonus Coin card pays 5 more.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      exercise: z.enum([
+        "memory-match",
+        "memory-plus",
+        "sequence-recall",
+        "coin-count",
+        "money-math-pro",
+        "make-change",
+        "crossword",
+      ]),
+      moves: z.number().int().min(0).max(500).optional(),
+      pairs: z.number().int().min(4).max(12).optional(),
+      // Money Match / Memory Plus only: the player flipped the board's
+      // one Bonus Coin card during this game. Pays +5 with the rest of
+      // the award, once per recorded (completed) game.
+      bonusCard: z.boolean().optional(),
+      correct: z.number().int().min(0).max(100).optional(),
+      total: z.number().int().min(0).max(100).optional(),
+      completed: z.boolean(),
+    }),
+    response: z.object({
+      coinsAwarded: z.number(),
+      balance: z.number(),
+      memoryBestMoves: z.number().nullable(),
+      coinDrillBest: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      let awarded = 0;
+      let memoryBestMoves = player.memoryBestMoves;
+      let coinDrillBest = player.coinDrillBest;
+
+      if (
+        (args.exercise === "memory-match" || args.exercise === "memory-plus") &&
+        args.completed &&
+        args.moves != null
+      ) {
+        // Board size drives par/base: the friendly 8-pair board pays up to
+        // 20; the bigger 12-pair board (Memory Plus, or Money Match on
+        // Advanced) pays up to 30.
+        const pairs = args.pairs ?? (args.exercise === "memory-match" ? 8 : 12);
+        const par = pairs <= 8 ? 12 : 18;
+        const base = pairs <= 8 ? 20 : 30;
+        awarded = Math.max(5, base - Math.max(0, args.moves - par));
+        // The board's one Bonus Coin card, flipped during the game:
+        // +5 on top of the play award, paid once with this recording.
+        if (args.bonusCard) awarded += 5;
+        if (
+          args.exercise === "memory-match" &&
+          (memoryBestMoves == null || args.moves < memoryBestMoves)
+        ) {
+          memoryBestMoves = args.moves;
+        }
+      } else if (args.exercise === "sequence-recall" && args.completed) {
+        awarded = 20;
+      } else if (args.exercise === "crossword" && args.completed) {
+        // Money Words Crossword: a finished puzzle pays a flat 15,
+        // in line with the other free Brain Gym rewards.
+        awarded = 15;
+      } else if (
+        (args.exercise === "coin-count" ||
+          args.exercise === "money-math-pro" ||
+          args.exercise === "make-change") &&
+        args.correct != null
+      ) {
+        awarded = args.correct * 3;
+        if (
+          args.exercise === "coin-count" &&
+          args.correct > coinDrillBest
+        ) {
+          coinDrillBest = args.correct;
+        }
+      }
+
+      // Advanced difficulty: a finished Brain Gym round pays a +5 coin
+      // bonus on top of its normal award, for taking on the harder version.
+      if (player.difficulty === "advanced" && args.completed && awarded > 0) {
+        awarded += 5;
+      }
+
+      // Atomic award: the balance moves by exactly `awarded` in one UPDATE.
+      // Best-score columns use SQL min/max against the stored value, so a
+      // concurrent result can't clobber them either.
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${awarded}`,
+          memoryBestMoves:
+            memoryBestMoves != null && memoryBestMoves !== player.memoryBestMoves
+              ? memoryBestMoves
+              : sql`${schema.players.memoryBestMoves}`,
+          coinDrillBest: sql`max(${schema.players.coinDrillBest}, ${coinDrillBest})`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({
+          coins: schema.players.coins,
+          memoryBestMoves: schema.players.memoryBestMoves,
+          coinDrillBest: schema.players.coinDrillBest,
+        });
+      const row = updated[0];
+      if (!row) throw new Error("recordExerciseResult: update returned no rows");
+      ctx.invalidateQueries();
+      return {
+        coinsAwarded: awarded,
+        balance: row.coins,
+        memoryBestMoves: row.memoryBestMoves,
+        coinDrillBest: row.coinDrillBest,
+      };
+    },
+  }),
+
+  unlockBrainPack: defineAction({
+    description:
+      "Unlocks a Brain Exercise Pack with wallet coins. Fails cleanly when already unlocked or the balance is too low.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      packKey: z.enum(["memory-plus", "money-math-pro"]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      balance: z.number(),
+      unlockedPacks: z.array(z.string()),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const unlocked = await getUnlockKeys(db, args.playerKey);
+      if (unlocked.includes(args.packKey)) {
+        return { ok: true, balance: player.coins, unlockedPacks: unlocked, error: null };
+      }
+      const have = await ensureSettings(db);
+      const cost = Math.max(
+        0,
+        Math.round(Number(have.get(`cost_${args.packKey.replace(/-/g, "_")}`)) || 0),
+      );
+      // Atomic conditional charge + unlock insert in one batch: the charge
+      // only lands when the balance covers the cost.
+      const charged = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} - ${cost}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.coins, cost),
+          ),
+        )
+        .returning({ coins: schema.players.coins });
+      const row = charged[0];
+      if (!row) {
+        return {
+          ok: false,
+          balance: player.coins,
+          unlockedPacks: unlocked,
+          error: `You need ${cost} coins to unlock this pack — you have ${player.coins}. Play Level 1 and the free exercises to earn more.`,
+        };
+      }
+      await db
+        .insert(schema.unlocks)
+        .values({ playerKey: args.playerKey, packKey: args.packKey })
+        .onConflictDoNothing();
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        balance: row.coins,
+        unlockedPacks: [...unlocked, args.packKey],
+        error: null,
+      };
+    },
+  }),
+
+  depositToVault: defineAction({
+    description:
+      "Moves coins from the player's spendable wallet into the Vault savings balance — no fees, no penalties — and awards any savings-goal milestone prizes the new balance earns.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      amount: z.union([z.number().int().min(1).max(1000000), z.literal("all")]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      moved: z.number(),
+      balance: z.number(),
+      vaultCoins: z.number(),
+      prizesEarned: z.array(z.string()),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const amount = args.amount === "all" ? player.coins : args.amount;
+      if (amount <= 0) {
+        return {
+          ok: false,
+          moved: 0,
+          balance: player.coins,
+          vaultCoins: player.vaultCoins,
+          prizesEarned: [] as string[],
+          error: "Your wallet is empty right now — play Level 1 or a Brain Gym round to earn coins first.",
+        };
+      }
+      // Atomic conditional move: lands only when the wallet covers it.
+      const moved = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} - ${amount}`,
+          vaultCoins: sql`${schema.players.vaultCoins} + ${amount}`,
+          vaultLastAccrual: player.vaultLastAccrual ?? new Date(),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.coins, amount),
+          ),
+        )
+        .returning({ coins: schema.players.coins, vaultCoins: schema.players.vaultCoins });
+      const row = moved[0];
+      if (!row) {
+        return {
+          ok: false,
+          moved: 0,
+          balance: player.coins,
+          vaultCoins: player.vaultCoins,
+          prizesEarned: [] as string[],
+          error: `You have ${player.coins} coins in your wallet — that's not enough for a ${amount}-coin deposit. No fee, no fuss: deposit what you have.`,
+        };
+      }
+      await logVaultTransaction(db, args.playerKey, "Deposit from wallet", amount);
+      const prizesEarned = await awardMilestones(db, args.playerKey);
+      const fresh = await getOrCreatePlayer(db, args.playerKey);
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        moved: amount,
+        balance: fresh.coins,
+        vaultCoins: fresh.vaultCoins,
+        prizesEarned,
+        error: null,
+      };
+    },
+  }),
+
+  withdrawFromVault: defineAction({
+    description:
+      "Moves coins from the Vault back to the spendable wallet — any time, no fees and no penalties. Milestone prizes already earned stay earned.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      amount: z.union([z.number().int().min(1).max(1000000), z.literal("all")]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      moved: z.number(),
+      balance: z.number(),
+      vaultCoins: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const amount = args.amount === "all" ? player.vaultCoins : args.amount;
+      if (amount <= 0) {
+        return {
+          ok: false,
+          moved: 0,
+          balance: player.coins,
+          vaultCoins: player.vaultCoins,
+          error: "Your Vault is empty right now — deposit some coins and watch them grow.",
+        };
+      }
+      const moved = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${amount}`,
+          vaultCoins: sql`${schema.players.vaultCoins} - ${amount}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.vaultCoins, amount),
+          ),
+        )
+        .returning({ coins: schema.players.coins, vaultCoins: schema.players.vaultCoins });
+      const row = moved[0];
+      if (!row) {
+        return {
+          ok: false,
+          moved: 0,
+          balance: player.coins,
+          vaultCoins: player.vaultCoins,
+          error: `Your Vault holds ${player.vaultCoins} coins — you can't withdraw ${amount}. Withdraw what you have, any time.`,
+        };
+      }
+      await logVaultTransaction(db, args.playerKey, "Withdrawal to wallet", -amount);
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        moved: amount,
+        balance: row.coins,
+        vaultCoins: row.vaultCoins,
+        error: null,
+      };
+    },
+  }),
+
+  buyAccessory: defineAction({
+    description:
+      "Buys a hero accessory with wallet coins (owned permanently). Every accessory carries a small gameplay perk that is active only while it is equipped (several worn perks stack, in every level): Sunglasses slow red fee bills in Coin Catch and impulse buys in Budget Maze and show one pitch's true cost up front in Car Lot Cruise, the Cap starts each run at +10 points, the Gold $ Necklace makes green bills and green value deals worth +5 points and smart declines on the car lot worth +5 points, the Sparkle Trail pays +1 coin per 10 coins caught, needs collected, or smart decisions at run end, the Crown adds +5 to win prizes, the Gold Star Shades (milestone-only, cannot be bought) add +5 to daily streak prizes, and the Money Bag (300 coins) gives a magnet, a once-per-run fee/impulse shield, a 50-point miss saver in Coin Catch, $5 of overspend forgiveness in Budget Maze, and in Car Lot Cruise one free add-on per run plus $500 of over-budget forgiveness. Fails cleanly when already owned or the balance is too low.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      accessoryKey: z.enum([
+        "cool-sunglasses",
+        "trendy-cap",
+        "gold-necklace",
+        "sparkle-trail",
+        "golden-crown",
+        "money-bag",
+        "gold-star-shades",
+      ]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      balance: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      if (args.accessoryKey === "gold-star-shades") {
+        return {
+          ok: false,
+          balance: player.coins,
+          error: "The Gold Star Shades can't be bought — they're won by saving 500 coins in the Vault. You're building something money can't buy!",
+        };
+      }
+      const owned = await getAccessories(db, args.playerKey);
+      if (owned.some((a) => a.key === args.accessoryKey)) {
+        return { ok: true, balance: player.coins, error: null };
+      }
+      const item = ACCESSORIES.find((a) => a.key === args.accessoryKey);
+      const cost = item?.cost ?? 0;
+      const charged = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} - ${cost}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.coins, cost),
+          ),
+        )
+        .returning({ coins: schema.players.coins });
+      const row = charged[0];
+      if (!row) {
+        return {
+          ok: false,
+          balance: player.coins,
+          error: `You need ${cost} coins for the ${item?.name ?? "accessory"} — you have ${player.coins}. Play, earn, save: you'll get there.`,
+        };
+      }
+      await db
+        .insert(schema.playerAccessories)
+        .values({ playerKey: args.playerKey, accessoryKey: args.accessoryKey, equipped: 1 })
+        .onConflictDoNothing();
+      ctx.invalidateQueries();
+      return { ok: true, balance: row.coins, error: null };
+    },
+  }),
+
+  setAccessoryEquipped: defineAction({
+    description:
+      "Equips or unequips an owned hero accessory. Eyewear (sunglasses / star shades) and headwear (cap / crown) swap within their group; other accessories layer freely.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      accessoryKey: z.enum([
+        "cool-sunglasses",
+        "trendy-cap",
+        "gold-necklace",
+        "sparkle-trail",
+        "golden-crown",
+        "money-bag",
+        "gold-star-shades",
+      ]),
+      equipped: z.boolean(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const owned = await getAccessories(db, args.playerKey);
+      if (!owned.some((a) => a.key === args.accessoryKey)) {
+        return { ok: false };
+      }
+      if (args.equipped) {
+        const groups: string[][] = [
+          ["cool-sunglasses", "gold-star-shades"],
+          ["trendy-cap", "golden-crown"],
+        ];
+        const group = groups.find((g) => g.includes(args.accessoryKey));
+        if (group) {
+          for (const other of group) {
+            if (other !== args.accessoryKey) {
+              await db
+                .update(schema.playerAccessories)
+                .set({ equipped: 0 })
+                .where(
+                  and(
+                    eq(schema.playerAccessories.playerKey, args.playerKey),
+                    eq(schema.playerAccessories.accessoryKey, other),
+                  ),
+                );
+            }
+          }
+        }
+      }
+      await db
+        .update(schema.playerAccessories)
+        .set({ equipped: args.equipped ? 1 : 0 })
+        .where(
+          and(
+            eq(schema.playerAccessories.playerKey, args.playerKey),
+            eq(schema.playerAccessories.accessoryKey, args.accessoryKey),
+          ),
+        );
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  claimVjpReward: defineAction({
+    description:
+      "Claims the player's one real-world VJP Reward: purchasing ANY coin package (even the $1.99 one — the player's recorded hasPurchased flag) unlocks ONE one-time code per player per tax season, for the player's choice of a tax-prep discount or a free consultation at VJP Tax & Financial Services (the code expires April 15, 2027). The discount is tiered by the largest pack purchased at claim time — $1.99 pack → $10 off, $4.99 → $15 off, $9.99 → $20 off — and the claimed code keeps that locked-in amount. Claiming does NOT spend or remove any coins. A repeat claim returns the already-saved code, choice and discount instead of minting a second one.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      rewardKey: z.enum(["tax-10-off", "free-consultation"]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      reward: z
+        .object({
+          rewardKey: z.enum(["tax-10-off", "free-consultation"]),
+          discount: z.number().nullable(),
+          code: z.string(),
+          claimedAt: z.string(),
+        })
+        .nullable(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const existing = await getVjpReward(db, args.playerKey);
+      if (existing) {
+        return { ok: true, reward: existing, error: null };
+      }
+      if (player.hasPurchased !== 1) {
+        return {
+          ok: false,
+          reward: null,
+          error:
+            "Buy any coin package — even the $1.99 one — to earn your VJP Reward code.",
+        };
+      }
+      // The discount locks in NOW, from the largest pack purchased
+      // so far — buying a bigger pack later can't change a claimed
+      // code. A free-consultation claim carries no discount amount.
+      const discount =
+        args.rewardKey === "tax-10-off"
+          ? rewardDiscountFor(player.topPackKey)
+          : null;
+      // Mint the code; the unique code index makes a (vanishingly
+      // unlikely) collision fail the insert, so retry a few times
+      // with fresh codes before giving up.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const code = newRewardCode();
+        const inserted = await db
+          .insert(schema.vjpRewards)
+          .values({
+            playerKey: args.playerKey,
+            rewardKey: args.rewardKey,
+            discount,
+            code,
+          })
+          .onConflictDoNothing({ target: schema.vjpRewards.playerKey })
+          .returning({ code: schema.vjpRewards.code });
+        if (inserted[0]) {
+          const reward = await getVjpReward(db, args.playerKey);
+          ctx.invalidateQueries();
+          return { ok: true, reward, error: null };
+        }
+        // Lost a race with a twin claim for this same player: the
+        // saved row is the answer.
+        const raced = await getVjpReward(db, args.playerKey);
+        if (raced) return { ok: true, reward: raced, error: null };
+        // Otherwise it was a code collision — loop and mint another.
+      }
+      return {
+        ok: false,
+        reward: null,
+        error: "Your reward code couldn't be created just now — please try again.",
+      };
+    },
+  }),
+
+  creditCoinPack: defineAction({
+    description:
+      "Credits a purchased coin pack to the player's wallet — the manual-crediting step run after the player's Stripe payment is verified (there is no Stripe webhook; packs are credited by hand per the Purchase Terms promise). The player's FIRST-ever credited pack also pays +50 first-purchase bonus coins in the same credit and records the purchase (hasPurchased), so the bonus can never pay twice and the shop stops showing the first-purchase badge. Each credit also raises the player's recorded largest pack (topPackKey) when the pack is bigger than any before — that tier sets the VJP Rewards tax-prep discount ($10/$15/$20 off).",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      packKey: z.enum(["pack100", "pack550", "pack1200"]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      balance: z.number(),
+      packCoins: z.number(),
+      bonusAwarded: z.number(),
+      hasPurchased: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const pack = COIN_PACKS.find((p) => p.key === args.packKey);
+      const packCoins = pack?.coins ?? 0;
+      const bonusAwarded = player.hasPurchased === 1 ? 0 : 50;
+      const credited = packCoins + bonusAwarded;
+      // The largest pack ever credited sets the VJP Rewards discount
+      // tier — it only ever steps up, never down.
+      const topPackKey =
+        packRank(args.packKey) > packRank(player.topPackKey)
+          ? args.packKey
+          : player.topPackKey;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${credited}`,
+          hasPurchased: 1,
+          topPackKey,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({ coins: schema.players.coins });
+      const row = updated[0];
+      if (!row) throw new Error("creditCoinPack: update returned no rows");
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        balance: row.coins,
+        packCoins,
+        bonusAwarded,
+        hasPurchased: true,
+      };
+    },
+  }),
+
+  getSettings: defineAction({
+    description:
+      "Returns the owner-editable shop settings: Stripe payment links and pack prices/costs.",
+    request: z.object({}),
+    response: z.object({
+      settings: z.array(z.object({ key: z.string(), value: z.string() })),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const have = await ensureSettings(db);
+      return {
+        settings: Object.keys(SETTING_DEFAULTS)
+          .sort()
+          .map((key) => ({ key, value: have.get(key) ?? "" })),
+      };
+    },
+  }),
+
+  updateSettings: defineAction({
+    description:
+      "Saves owner shop settings (Stripe payment links, prices, coin costs) so the shop can be reconfigured without a rebuild.",
+    request: z.object({
+      updates: z
+        .array(z.object({ key: z.string().min(1).max(64), value: z.string().max(500) }))
+        .min(1)
+        .max(20),
+    }),
+    response: z.object({ saved: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await ensureSettings(db);
+      const allowed = new Set(Object.keys(SETTING_DEFAULTS));
+      const updates = args.updates.filter((u) => allowed.has(u.key));
+      for (const u of updates) {
+        await db
+          .insert(schema.settings)
+          .values({ key: u.key, value: u.value.trim() })
+          .onConflictDoUpdate({
+            target: schema.settings.key,
+            set: { value: u.value.trim() },
+          });
+      }
+      ctx.invalidateQueries();
+      return { saved: updates.length };
+    },
+  }),
+} satisfies ActionsModule;

@@ -1,0 +1,397 @@
+// Drizzle schema for Dollars & Sense: The Game App.
+//
+// One player profile row per device/player key (the client generates a
+// player key once and keeps it; the profile, wallet, unlocks and settings
+// all hang off server-side state so progress saves between visits).
+
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const players = sqliteTable("players", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull().unique(),
+  displayName: text("display_name").notNull().default("Player"),
+  difficulty: text("difficulty", {
+    enum: ["beginner", "intermediate", "advanced"],
+  })
+    .notNull()
+    .default("beginner"),
+  // Settings page choices, saved per player so they follow the account:
+  // the roadmap car's color and the app's background theme. Basic colors
+  // only, picked from swatches in Settings.
+  carColor: text("car_color", {
+    enum: ["gold", "red", "blue", "green", "purple", "pink"],
+  })
+    .notNull()
+    .default("gold"),
+  bgTheme: text("bg_theme", {
+    enum: ["midnight", "ocean", "forest", "sunset", "grape", "rose"],
+  })
+    .notNull()
+    .default("midnight"),
+  // Optional ZIP code from Settings: when set, the Smart Money
+  // Roadmap names its road after the street near the player (a small
+  // built-in ZIP-to-street table on the client, with a friendly
+  // fallback). Null = no ZIP set; the roadmap looks as it always has.
+  zipCode: text("zip_code"),
+  // The player's selected career key from the Level 4 (Bill Buster)
+  // cover picker (e.g. "teacher"). Each selectable career carries its
+  // own paycheck, and the chosen career sets the run's starting
+  // paycheck; the key is shown on the run's paycheck meter. Null = no
+  // career picked yet (the cover defaults to the first career). Older
+  // free-text values from the typed-career cover are not valid keys
+  // and read back as no career chosen.
+  career: text("career"),
+  coins: integer("coins").notNull().default(0),
+  // 1 once the player's first-ever coin pack purchase has been
+  // credited (via creditCoinPack, the manual-crediting step run after
+  // a Stripe receipt is verified). The first credit also pays the
+  // +50 first-purchase bonus coins; the flag is what stops the bonus
+  // from ever paying twice and what hides the shop's "First
+  // purchase? +50 bonus coins" badge once the purchase is recorded.
+  hasPurchased: integer("has_purchased").notNull().default(0),
+  // The largest coin pack ever credited to this player ("pack100" |
+  // "pack550" | "pack1200"), raised by creditCoinPack whenever a
+  // bigger pack lands and never lowered. It sets the VJP Rewards
+  // tax-prep discount tier available at claim time: pack100 → $10
+  // off, pack550 → $15 off, pack1200 → $20 off. Null = no purchase
+  // credited yet.
+  topPackKey: text("top_pack_key"),
+  level1Best: integer("level1_best").notNull().default(0),
+  level1Wins: integer("level1_wins").notNull().default(0),
+  level2Best: integer("level2_best").notNull().default(0),
+  level2Wins: integer("level2_wins").notNull().default(0),
+  level3Best: integer("level3_best").notNull().default(0),
+  level3Wins: integer("level3_wins").notNull().default(0),
+  level4Best: integer("level4_best").notNull().default(0),
+  level4Wins: integer("level4_wins").notNull().default(0),
+  level5Best: integer("level5_best").notNull().default(0),
+  level5Wins: integer("level5_wins").notNull().default(0),
+  level6Best: integer("level6_best").notNull().default(0),
+  level6Wins: integer("level6_wins").notNull().default(0),
+  level7Best: integer("level7_best").notNull().default(0),
+  level7Wins: integer("level7_wins").notNull().default(0),
+  level8Best: integer("level8_best").notNull().default(0),
+  level8Wins: integer("level8_wins").notNull().default(0),
+  // Smart Money Roadmap road trip bonus: +5 wallet coins paid ONCE per
+  // level stop, the first time the player finishes that level (the car
+  // drives to the next stop and collects a money bag). Flags make
+  // replays unable to farm it.
+  roadBonusLevel1: integer("road_bonus_level1").notNull().default(0),
+  roadBonusLevel2: integer("road_bonus_level2").notNull().default(0),
+  roadBonusLevel3: integer("road_bonus_level3").notNull().default(0),
+  roadBonusLevel4: integer("road_bonus_level4").notNull().default(0),
+  roadBonusLevel5: integer("road_bonus_level5").notNull().default(0),
+  roadBonusLevel6: integer("road_bonus_level6").notNull().default(0),
+  roadBonusLevel7: integer("road_bonus_level7").notNull().default(0),
+  roadBonusLevel8: integer("road_bonus_level8").notNull().default(0),
+  memoryBestMoves: integer("memory_best_moves"),
+  coinDrillBest: integer("coin_drill_best").notNull().default(0),
+  // The Vault — savings balance separate from the spendable wallet.
+  vaultCoins: integer("vault_coins").notNull().default(0),
+  vaultLastAccrual: integer("vault_last_accrual", { mode: "timestamp_ms" }),
+  vaultReached250: integer("vault_reached_250").notNull().default(0),
+  vaultReached500: integer("vault_reached_500").notNull().default(0),
+  vaultReached1000: integer("vault_reached_1000").notNull().default(0),
+  hasLegacyBadge: integer("has_legacy_badge").notNull().default(0),
+  // Daily return streak — consecutive calendar days (America/Los_Angeles)
+  // the player claimed their daily prize. dailyLastClaim is YYYY-MM-DD.
+  dailyStreak: integer("daily_streak").notNull().default(0),
+  dailyLastClaim: text("daily_last_claim"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const unlocks = sqliteTable("unlocks", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  packKey: text("pack_key").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Accessories the player owns (bought with coins, or won as a Vault
+// milestone prize). Equipped items dress the hero.
+export const playerAccessories = sqliteTable("player_accessories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  accessoryKey: text("accessory_key").notNull(),
+  equipped: integer("equipped").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Gifts of giving — dessert gifts (pie / cookie / cake) earned in
+// Level 2's Bonus Reward, one row per gift earned. They wait in the
+// Vault's "Gifts to Give" section; giving one to another player opens
+// when Friends arrives at the public launch (no transfers yet).
+export const playerGifts = sqliteTable("player_gifts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  giftKey: text("gift_key", { enum: ["pie", "cookie", "cake"] }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Car accessories earned in Level 3's Bonus Reward at point marks past
+// the goal (Tinted Windows / Gold Rims / Spoiler). One row per accessory
+// owned — earning the same one twice changes nothing. They wait in the
+// Vault's "Car Accessories" section and dress up the roadmap car.
+export const playerCarAccessories = sqliteTable("player_car_accessories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  accessoryKey: text("accessory_key", {
+    enum: ["tinted-windows", "gold-rims", "spoiler"],
+  }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Level 3 Vault gap covers: one row per negotiated signing whose
+// over-budget gap the player paid out of Vault coins. cover_id is a
+// per-run, per-car token the client generates; its uniqueness is what
+// makes a retried payment a no-op instead of a double charge.
+export const level3VaultCovers = sqliteTable("level3_vault_covers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  coverId: text("cover_id").notNull().unique(),
+  coins: integer("coins").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Vault transaction history — one row per movement of coins into or
+// out of the Vault: deposits (+), withdrawals (−), weekly growth (+),
+// and Level 3 gap payments (−, labeled with the car). The Vault view
+// lists them so every coin the balance gained or lost can be traced
+// to a labeled entry whose amount matches the balance change exactly.
+export const vaultTransactions = sqliteTable("vault_transactions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  label: text("label").notNull(),
+  // Signed coin amount: positive into the Vault, negative out of it.
+  amount: integer("amount").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Your Garage — cars the player signed for in Level 3, saved as
+// keepsakes with their keys and full receipt totals, so a later level
+// can offer a trade-in. run_key is the per-run token from the client;
+// its uniqueness makes a retried save a no-op instead of a duplicate
+// car. No trade-in mechanic yet — this only records the purchase.
+export const playerCars = sqliteTable("player_cars", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  runKey: text("run_key").notNull().unique(),
+  carKey: text("car_key").notNull(),
+  carName: text("car_name").notNull(),
+  sticker: integer("sticker").notNull(),
+  taxFees: integer("tax_fees").notNull(),
+  insurance: integer("insurance").notNull(),
+  upkeep: integer("upkeep").notNull(),
+  upkeepLabel: text("upkeep_label").notNull(),
+  electric: integer("electric").notNull().default(0),
+  addonsTotal: integer("addons_total").notNull().default(0),
+  downPayment: integer("down_payment").notNull().default(0),
+  loanRate: real("loan_rate"),
+  interest: integer("interest").notNull().default(0),
+  // The negotiated loan's monthly payment (whole dollars, 60 months),
+  // computed by the client from the same amortization as the interest
+  // so the Garage record agrees with the receipt. 0 on cash signings
+  // and on cars saved before this column existed.
+  monthlyPayment: integer("monthly_payment").notNull().default(0),
+  vaultCoinsPaid: integer("vault_coins_paid").notNull().default(0),
+  finalTotal: integer("final_total").notNull(),
+  points: integer("points").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Level 4 run claims — one row per Bill Buster run, keyed by the
+// per-run token the client generates at the start of the week. The
+// win-bank payment and the run's final payment each land at most
+// once per run: a retried or replayed recordLevel4Result call with
+// the same runId sees the flags and pays nothing again, so a
+// duplicate win claim is refused instead of double-paying.
+export const level4RunClaims = sqliteTable("level4_run_claims", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  runId: text("run_id").notNull().unique(),
+  winPaid: integer("win_paid").notNull().default(0),
+  finalPaid: integer("final_paid").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Level 5 run claims — one row per Temptation Trip run, keyed by the
+// per-run token the client generates when the weekend starts. The
+// win-bank payment and the run's final payment each land at most
+// once per run: a retried or replayed recordLevel5Result call with
+// the same runId sees the flags and pays nothing again, so a
+// duplicate win claim is refused instead of double-paying.
+export const level5RunClaims = sqliteTable("level5_run_claims", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  runId: text("run_id").notNull().unique(),
+  winPaid: integer("win_paid").notNull().default(0),
+  finalPaid: integer("final_paid").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Level 6 run claims — one row per House Hunt run, keyed by the
+// per-run token the client generates when the hunt starts. The
+// win-bank payment and the run's final payment each land at most
+// once per run: a retried or replayed recordLevel6Result call with
+// the same runId sees the flags and pays nothing again, so a
+// duplicate win claim is refused instead of double-paying.
+export const level6RunClaims = sqliteTable("level6_run_claims", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  runId: text("run_id").notNull().unique(),
+  winPaid: integer("win_paid").notNull().default(0),
+  finalPaid: integer("final_paid").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Level 6 Vault gap covers: one row per signing whose over-budget
+// gap the player paid out of Vault coins. cover_id is a per-run,
+// per-house token the client generates; its uniqueness is what
+// makes a retried payment a no-op instead of a double charge.
+export const level6VaultCovers = sqliteTable("level6_vault_covers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  coverId: text("cover_id").notNull().unique(),
+  coins: integer("coins").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Your Home — the house the player signed for in Level 6, saved as
+// a keepsake with its keys and full receipt totals, so a later
+// level can offer a trade-in. run_key is the per-run token from
+// the client; its uniqueness makes a retried save a no-op instead
+// of a duplicate home. No trade-in mechanic yet — this only
+// records the purchase.
+export const playerHouses = sqliteTable("player_houses", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  runKey: text("run_key").notNull().unique(),
+  houseKey: text("house_key").notNull(),
+  houseName: text("house_name").notNull(),
+  listPrice: integer("list_price").notNull(),
+  price: integer("price").notNull(),
+  downPayment: integer("down_payment").notNull(),
+  closingCosts: integer("closing_costs").notNull(),
+  monthlyPayment: integer("monthly_payment").notNull(),
+  addonsTotal: integer("addons_total").notNull().default(0),
+  vaultCoinsPaid: integer("vault_coins_paid").notNull().default(0),
+  trueCost: integer("true_cost").notNull(),
+  points: integer("points").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Level 7 run claims — one row per Credit Comeback run, keyed by the
+// per-run token the client generates when the run starts. The
+// win-bank payment and the run's final payment each land at most
+// once per run: a retried or replayed recordLevel7Result call with
+// the same runId sees the flags and pays nothing again, so a
+// duplicate win claim is refused instead of double-paying.
+export const level7RunClaims = sqliteTable("level7_run_claims", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  runId: text("run_id").notNull().unique(),
+  winPaid: integer("win_paid").notNull().default(0),
+  finalPaid: integer("final_paid").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Level 8 run claims — one row per Grow Your Money run, keyed by the
+// per-run token the client generates when the run starts. The
+// win-bank payment and the run's final payment each land at most
+// once per run: a retried or replayed recordLevel8Result call with
+// the same runId sees the flags and pays nothing again, so a
+// duplicate win claim is refused instead of double-paying.
+export const level8RunClaims = sqliteTable("level8_run_claims", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  runId: text("run_id").notNull().unique(),
+  winPaid: integer("win_paid").notNull().default(0),
+  finalPaid: integer("final_paid").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// VJP Rewards — the real-world reward a player unlocks by buying
+// ANY coin package (even the $1.99 one; the players.has_purchased
+// flag records it): ONE code per player per tax season,
+// claimed once, for the player's choice of a tax-prep discount or a
+// "Free consultation" at VJP Tax & Financial Services. The discount
+// is tiered by the largest pack purchased (players.top_pack_key):
+// $1.99 pack → $10 off, $4.99 → $15 off, $9.99 → $20 off, locked in
+// on the claim row at claim time. Claiming does
+// not spend any coins — the purchase unlocks it. The
+// unique player_key is what makes a second claim return the saved
+// code instead of minting another; the code itself is unique so the
+// office can look a presented code up to exactly one player.
+export const vjpRewards = sqliteTable("vjp_rewards", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull().unique(),
+  rewardKey: text("reward_key", {
+    enum: ["tax-10-off", "free-consultation"],
+  }).notNull(),
+  // For a tax-discount claim, the dollar amount locked in at claim
+  // time from the player's largest purchased pack tier (10 / 15 /
+  // 20). Null for a free-consultation claim, and for discount codes
+  // claimed before tiers existed (those were worth the flat $10).
+  discount: integer("discount"),
+  code: text("code").notNull().unique(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// New-levels notify list — one row per player who asked to be
+// emailed when the next Smart Money Roadmap levels drop (January
+// 2027). The unique player_key makes re-submitting an update of the
+// saved email instead of a second signup. This is the list the
+// owner emails at launch, so it is stored durably and retrievable.
+export const notifySignups = sqliteTable("notify_signups", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull().unique(),
+  email: text("email").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Owner-editable settings (Stripe payment links, pack prices). One row per
+// key; seeded with starter defaults on first read.
+export const settings = sqliteTable("settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});

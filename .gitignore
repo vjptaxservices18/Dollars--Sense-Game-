@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build output (the Dockerfile builds the client itself)
+# NOTE: root-level only — vendor/space-sdk/dist/ is shipped source, keep it.
+client/dist/
+/dist/
+
+# Environment & secrets — values live only in Render's env settings
+.env
+.env.*
+!.env.example
+
+# Player database — lives on the Render persistent disk, never in git
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+data/
+
+# Logs & OS noise
+*.log
+.DS_Store
+Thumbs.db
+
+# Local tooling state
+.space-build*
+.harness/
+audits/

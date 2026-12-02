@@ -1,0 +1,1 @@
+ALTER TABLE players ADD COLUMN has_purchased INTEGER NOT NULL DEFAULT 0;

@@ -1,0 +1,3 @@
+ALTER TABLE players ADD COLUMN level2_best INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE players ADD COLUMN level2_wins INTEGER NOT NULL DEFAULT 0;
