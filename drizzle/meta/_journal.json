@@ -176,6 +176,13 @@
       "when": 1795627284771,
       "tag": "0025_add_notify_signups_table",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1796605327919,
+      "tag": "0026_add_unlock_celebration_flags",
+      "breakpoints": true
     }
   ]
 }

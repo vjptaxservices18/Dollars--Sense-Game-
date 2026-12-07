@@ -4364,6 +4364,10 @@ function LevelsView({ player, go, playerKey }: { player: Player; go: (v: View) =
     mutationFn: async (level: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) =>
       await api.claimRoadTripBonus({ playerKey, level }),
   });
+  const markUnlockSeen = useMutation({
+    mutationFn: async (stop: 2 | 3 | 4 | 5 | 6 | 7 | 8) =>
+      await api.markUnlockCelebrationSeen({ playerKey, stop }),
+  });
 
   // LEVELS index of the stop the car rests at: the next stop to play,
   // or the stop it rolled into after the last cleared level.
@@ -4380,6 +4384,42 @@ function LevelsView({ player, go, playerKey }: { player: Player; go: (v: View) =
   // bag right there at the Final Stop — the car is already parked.
   if (cleared8 && !player.roadBonusLevel8) pendingTrips.push({ level: 8, from: 7, to: 7 });
 
+  // ---- Unlock celebrations ------------------------------------------
+  // A stop's one-time unlock moment is owed when the stop was
+  // genuinely just unlocked: the previous level is cleared, its road
+  // trip bag is still unclaimed (the same freshness signal that
+  // queues the car's drive below), and the moment has not been seen.
+  // Snapshotted once, when the roadmap first renders, so a later
+  // state refresh can never re-queue a moment mid-visit. Moments play
+  // in stop order, before the car starts its drive.
+  const [unlockQueue, setUnlockQueue] = useState<number[]>(() => {
+    const stops: number[] = [];
+    if (cleared1 && !player.roadBonusLevel1 && !player.unlockSeenLevel2) stops.push(2);
+    if (cleared2 && !player.roadBonusLevel2 && !player.unlockSeenLevel3) stops.push(3);
+    if (cleared3 && !player.roadBonusLevel3 && !player.unlockSeenLevel4) stops.push(4);
+    if (cleared4 && !player.roadBonusLevel4 && !player.unlockSeenLevel5) stops.push(5);
+    if (cleared5 && !player.roadBonusLevel5 && !player.unlockSeenLevel6) stops.push(6);
+    if (cleared6 && !player.roadBonusLevel6 && !player.unlockSeenLevel7) stops.push(7);
+    if (cleared7 && !player.roadBonusLevel7 && !player.unlockSeenLevel8) stops.push(8);
+    return stops;
+  });
+  const unlockActive = unlockQueue.length > 0;
+  const unlockStop = unlockQueue[0];
+  // Mark a moment seen the instant it starts showing — before its
+  // animation finishes — so even a reload mid-moment can't replay it.
+  useEffect(() => {
+    if (unlockStop == null) return;
+    markUnlockSeen.mutate(unlockStop as 2 | 3 | 4 | 5 | 6 | 7 | 8, {
+      onSuccess: () => {
+        void queryClient.invalidateQueries({
+          queryKey: ["game-state", playerKey],
+        });
+      },
+    });
+    // Fires once per stop as it reaches the front of the queue.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unlockStop]);
+
   // The car's parked height for a stop: just above its road marker.
   const measureCarTop = (stopIdx: number): number | null => {
     const list = listRef.current;
@@ -4391,6 +4431,10 @@ function LevelsView({ player, go, playerKey }: { player: Player; go: (v: View) =
   };
 
   useEffect(() => {
+    // Unlock celebrations play first: the car (and the scroll to it)
+    // waits until every queued moment has finished or been tapped
+    // through — and the sequence guard is only set once it starts.
+    if (unlockActive) return;
     if (sequenceRef.current) return;
     sequenceRef.current = true;
     const timers: number[] = [];
@@ -4461,10 +4505,11 @@ function LevelsView({ player, go, playerKey }: { player: Player; go: (v: View) =
       cancelAnimationFrame(raf);
       timers.forEach((t) => window.clearTimeout(t));
     };
-    // Runs once when the roadmap opens; later progress re-renders the
-    // stops but never restarts a finished drive.
+    // Runs once when the roadmap opens (after any unlock celebrations
+    // queued ahead of it); later progress re-renders the stops but
+    // never restarts a finished drive.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [unlockActive]);
 
   // Keep the parked car on its stop if the screen rotates or resizes.
   useEffect(() => {
@@ -4481,6 +4526,13 @@ function LevelsView({ player, go, playerKey }: { player: Player; go: (v: View) =
   const roadX = (i: number) => (i % 2 === 0 ? 30 : 66);
   return (
     <div className="flex flex-col gap-4">
+      {unlockActive && unlockStop != null && (
+        <UnlockCelebration
+          key={unlockStop}
+          stop={unlockStop}
+          onDone={() => setUnlockQueue((q) => q.slice(1))}
+        />
+      )}
       <div>
         <h2 className="font-arcade arcade-shadow text-2xl sm:text-3xl">
           🛣️ Smart Money Roadmap
@@ -5038,6 +5090,118 @@ function SponsorBreak({
             Continue →
           </button>
         )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// UnlockCelebration — the one-time cinematic moment when a roadmap
+// stop is genuinely unlocked for the first time, in the spirit of the
+// game's hero trailer: a burst of golden coins (the shared MoneyRain),
+// hero Vonya standing on a gold road, and the new stop's traffic
+// light flipping from red to yellow inside a swelling gold glow, the
+// way a vault door swings open. It plays on the Roadmap before the
+// car makes its first drive to the stop, runs ~3.6 seconds, and a
+// single tap anywhere skips it. Whether it has played is saved
+// server-side (markUnlockCelebrationSeen), so it can never replay.
+// All text comes from the game's real LEVELS data; the hero is the
+// game's own cutout art, never redrawn.
+// ---------------------------------------------------------------------------
+
+const UNLOCK_MOMENT_MS = 3600;
+
+function UnlockCelebration({
+  stop,
+  onDone,
+}: {
+  stop: number;
+  onDone: () => void;
+}) {
+  const level =
+    LEVELS[stop - 1] ?? { n: stop, name: "", theme: "", status: "next" as const };
+  const [lit, setLit] = useState(false);
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
+
+  useEffect(() => {
+    sfxWin();
+    const flip = setTimeout(() => {
+      setLit(true);
+      sfxCoin();
+    }, 700);
+    const done = setTimeout(() => doneRef.current(), UNLOCK_MOMENT_MS);
+    return () => {
+      clearTimeout(flip);
+      clearTimeout(done);
+    };
+  }, []);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 overflow-hidden bg-[#06142a]"
+      role="dialog"
+      aria-label={`New stop unlocked: Stop ${stop}, ${level.name}. Tap to continue.`}
+      onClick={() => doneRef.current()}
+    >
+      <MoneyRain duration={UNLOCK_MOMENT_MS / 1000} />
+      <div className="flex h-full flex-col items-center justify-center gap-2 px-5 py-4 text-center">
+        <p className="congrats-pop congrats-flash font-arcade arcade-shadow text-3xl leading-tight text-[var(--accent)]">
+          NEW STOP UNLOCKED!
+        </p>
+        <div className="mt-1 flex items-end justify-center gap-5">
+          {/* Hero Vonya on her gold road. */}
+          <div className="flex flex-col items-center">
+            <img
+              src={heroCutout}
+              alt=""
+              className="hero-idle w-24"
+              style={{ imageRendering: "pixelated" }}
+            />
+            <div
+              aria-hidden="true"
+              className="mt-1 h-3.5 w-32 rounded-[50%]"
+              style={{
+                background:
+                  "linear-gradient(90deg, #8a6410, #e8b33c 30%, #f8d47c 50%, #e8b33c 70%, #8a6410)",
+                boxShadow: "0 0 18px rgb(232 179 60 / 0.65)",
+              }}
+            />
+          </div>
+          {/* The new stop's traffic light, flipping red → yellow as a
+              gold glow swells behind it, vault-door style. */}
+          <div className="relative flex items-center justify-center">
+            <div
+              aria-hidden="true"
+              className={`absolute h-40 w-28 rounded-full transition-opacity duration-700 ${
+                lit ? "opacity-100" : "opacity-0"
+              }`}
+              style={{
+                background:
+                  "radial-gradient(ellipse at center, rgb(248 212 124 / 0.5), rgb(232 179 60 / 0.18) 55%, transparent 72%)",
+              }}
+            />
+            <div
+              style={{
+                transform: "scale(1.55)",
+                transformOrigin: "bottom center",
+              }}
+            >
+              <div className={lit ? "congrats-pop" : undefined}>
+                <TrafficLight state={lit ? "current" : "locked"} />
+              </div>
+            </div>
+          </div>
+        </div>
+        <p className="mt-2 font-display text-2xl font-black leading-tight text-[var(--text)]">
+          Stop {stop} · {level.name}
+        </p>
+        <p className="max-w-xs text-base font-semibold text-[var(--dim)]">
+          {level.theme}
+        </p>
+        <p className="mt-1 text-sm font-bold text-[var(--dim)]">
+          Tap anywhere to continue
+        </p>
       </div>
     </div>
   );

@@ -84,6 +84,18 @@ export const players = sqliteTable("players", {
   roadBonusLevel6: integer("road_bonus_level6").notNull().default(0),
   roadBonusLevel7: integer("road_bonus_level7").notNull().default(0),
   roadBonusLevel8: integer("road_bonus_level8").notNull().default(0),
+  // Roadmap unlock celebrations: 1 once the one-time cinematic
+  // "new stop unlocked" moment has played for that stop. Stops 2–8
+  // only — Stop 1 is open from the start, so it has no unlock moment.
+  // Set by markUnlockCelebrationSeen the moment the celebration
+  // starts showing, so a reload mid-moment can never replay it.
+  unlockSeenLevel2: integer("unlock_seen_level2").notNull().default(0),
+  unlockSeenLevel3: integer("unlock_seen_level3").notNull().default(0),
+  unlockSeenLevel4: integer("unlock_seen_level4").notNull().default(0),
+  unlockSeenLevel5: integer("unlock_seen_level5").notNull().default(0),
+  unlockSeenLevel6: integer("unlock_seen_level6").notNull().default(0),
+  unlockSeenLevel7: integer("unlock_seen_level7").notNull().default(0),
+  unlockSeenLevel8: integer("unlock_seen_level8").notNull().default(0),
   memoryBestMoves: integer("memory_best_moves"),
   coinDrillBest: integer("coin_drill_best").notNull().default(0),
   // The Vault — savings balance separate from the spendable wallet.

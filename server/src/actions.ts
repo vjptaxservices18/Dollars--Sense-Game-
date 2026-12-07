@@ -533,6 +533,13 @@ const playerShape = z.object({
   roadBonusLevel6: z.boolean(),
   roadBonusLevel7: z.boolean(),
   roadBonusLevel8: z.boolean(),
+  unlockSeenLevel2: z.boolean(),
+  unlockSeenLevel3: z.boolean(),
+  unlockSeenLevel4: z.boolean(),
+  unlockSeenLevel5: z.boolean(),
+  unlockSeenLevel6: z.boolean(),
+  unlockSeenLevel7: z.boolean(),
+  unlockSeenLevel8: z.boolean(),
   memoryBestMoves: z.number().nullable(),
   coinDrillBest: z.number(),
   unlockedPacks: z.array(z.string()),
@@ -719,6 +726,13 @@ export const Actions = {
           roadBonusLevel6: player.roadBonusLevel6 === 1,
           roadBonusLevel7: player.roadBonusLevel7 === 1,
           roadBonusLevel8: player.roadBonusLevel8 === 1,
+          unlockSeenLevel2: player.unlockSeenLevel2 === 1,
+          unlockSeenLevel3: player.unlockSeenLevel3 === 1,
+          unlockSeenLevel4: player.unlockSeenLevel4 === 1,
+          unlockSeenLevel5: player.unlockSeenLevel5 === 1,
+          unlockSeenLevel6: player.unlockSeenLevel6 === 1,
+          unlockSeenLevel7: player.unlockSeenLevel7 === 1,
+          unlockSeenLevel8: player.unlockSeenLevel8 === 1,
           memoryBestMoves: player.memoryBestMoves,
           coinDrillBest: player.coinDrillBest,
           unlockedPacks,
@@ -2702,6 +2716,134 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { ok: true, awarded: 5, alreadyClaimed: false, balance: row.coins, error: null };
+    },
+  }),
+
+  markUnlockCelebrationSeen: defineAction({
+    description:
+      "Marks the one-time Smart Money Roadmap unlock celebration for a stop (2–8) as seen. The client calls this the moment the celebration starts showing, so a reload mid-moment can never replay it. The flag only lands when the previous level has actually been won — a moment can only be marked for a genuine unlock — and the atomic conditional update makes repeat calls harmless: they return alreadySeen true and change nothing.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      stop: z.union([
+        z.literal(2),
+        z.literal(3),
+        z.literal(4),
+        z.literal(5),
+        z.literal(6),
+        z.literal(7),
+        z.literal(8),
+      ]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      marked: z.boolean(),
+      alreadySeen: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const seen =
+        args.stop === 2
+          ? player.unlockSeenLevel2 === 1
+          : args.stop === 3
+            ? player.unlockSeenLevel3 === 1
+            : args.stop === 4
+              ? player.unlockSeenLevel4 === 1
+              : args.stop === 5
+                ? player.unlockSeenLevel5 === 1
+                : args.stop === 6
+                  ? player.unlockSeenLevel6 === 1
+                  : args.stop === 7
+                    ? player.unlockSeenLevel7 === 1
+                    : player.unlockSeenLevel8 === 1;
+      if (seen) {
+        return { ok: true, marked: false, alreadySeen: true, error: null };
+      }
+      const prevWins =
+        args.stop === 2
+          ? player.level1Wins
+          : args.stop === 3
+            ? player.level2Wins
+            : args.stop === 4
+              ? player.level3Wins
+              : args.stop === 5
+                ? player.level4Wins
+                : args.stop === 6
+                  ? player.level5Wins
+                  : args.stop === 7
+                    ? player.level6Wins
+                    : player.level7Wins;
+      if (prevWins <= 0) {
+        return {
+          ok: false,
+          marked: false,
+          alreadySeen: false,
+          error: "That stop isn't unlocked yet — finish the stop before it first.",
+        };
+      }
+      const flagCol =
+        args.stop === 2
+          ? schema.players.unlockSeenLevel2
+          : args.stop === 3
+            ? schema.players.unlockSeenLevel3
+            : args.stop === 4
+              ? schema.players.unlockSeenLevel4
+              : args.stop === 5
+                ? schema.players.unlockSeenLevel5
+                : args.stop === 6
+                  ? schema.players.unlockSeenLevel6
+                  : args.stop === 7
+                    ? schema.players.unlockSeenLevel7
+                    : schema.players.unlockSeenLevel8;
+      const winsCol =
+        args.stop === 2
+          ? schema.players.level1Wins
+          : args.stop === 3
+            ? schema.players.level2Wins
+            : args.stop === 4
+              ? schema.players.level3Wins
+              : args.stop === 5
+                ? schema.players.level4Wins
+                : args.stop === 6
+                  ? schema.players.level5Wins
+                  : args.stop === 7
+                    ? schema.players.level6Wins
+                    : schema.players.level7Wins;
+      // Atomic conditional mark: the flag lands only while it is still
+      // 0 and the previous level has a recorded win — a racing second
+      // call matches no rows and reads back as already seen.
+      const updated = await db
+        .update(schema.players)
+        .set({
+          ...(args.stop === 2
+            ? { unlockSeenLevel2: 1 }
+            : args.stop === 3
+              ? { unlockSeenLevel3: 1 }
+              : args.stop === 4
+                ? { unlockSeenLevel4: 1 }
+                : args.stop === 5
+                  ? { unlockSeenLevel5: 1 }
+                  : args.stop === 6
+                    ? { unlockSeenLevel6: 1 }
+                    : args.stop === 7
+                      ? { unlockSeenLevel7: 1 }
+                      : { unlockSeenLevel8: 1 }),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            eq(flagCol, 0),
+            gte(winsCol, 1),
+          ),
+        )
+        .returning({ playerKey: schema.players.playerKey });
+      if (!updated[0]) {
+        return { ok: true, marked: false, alreadySeen: true, error: null };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, marked: true, alreadySeen: false, error: null };
     },
   }),
 
