@@ -358,9 +358,10 @@ export const level8RunClaims = sqliteTable("level8_run_claims", {
 // VJP Rewards — the real-world reward a player unlocks by buying
 // ANY coin package (even the $1.99 one; the players.has_purchased
 // flag records it): ONE code per player per tax season,
-// claimed once, for the player's choice of a tax-prep discount or a
-// "Free consultation" at VJP Tax & Financial Services. The discount
-// is tiered by the largest pack purchased (players.top_pack_key):
+// claimed once, for the player's choice of a tax-prep discount, a
+// "Free consultation", "$10 off bookkeeping services", or "$10 off
+// business formation" at VJP Tax & Financial Services. The tax-prep
+// discount is tiered by the largest pack purchased (players.top_pack_key):
 // $1.99 pack → $10 off, $4.99 → $15 off, $9.99 → $20 off, locked in
 // on the claim row at claim time. Claiming does
 // not spend any coins — the purchase unlocks it. The
@@ -371,7 +372,12 @@ export const vjpRewards = sqliteTable("vjp_rewards", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   playerKey: text("player_key").notNull().unique(),
   rewardKey: text("reward_key", {
-    enum: ["tax-10-off", "free-consultation"],
+    enum: [
+      "tax-10-off",
+      "free-consultation",
+      "bookkeeping-10-off",
+      "business-formation-10-off",
+    ],
   }).notNull(),
   // For a tax-discount claim, the dollar amount locked in at claim
   // time from the player's largest purchased pack tier (10 / 15 /
@@ -393,6 +399,25 @@ export const notifySignups = sqliteTable("notify_signups", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   playerKey: text("player_key").notNull().unique(),
   email: text("email").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Vonya power-ups owned by the player — consumable boosts bought
+// with wallet coins in the Coin Shop (Coin Magnet, Fee Shield,
+// Slow-Mo, Second Chance). One row per (player, power-up) with a
+// quantity: buying adds 1, arming one for a level run (or spending
+// a Second Chance on a fail screen) subtracts 1. The unique pair is
+// what keeps the count honest under retries.
+export const playerPowerups = sqliteTable("player_powerups", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerKey: text("player_key").notNull(),
+  powerupKey: text("powerup_key").notNull(),
+  quantity: integer("quantity").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

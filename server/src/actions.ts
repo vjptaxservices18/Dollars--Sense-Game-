@@ -31,6 +31,80 @@ export const BRAIN_PACKS = [
   },
 ] as const;
 
+// ---- Coin Shop expansion catalogs (Dec 10, 2026) ---------------------------
+// Prices for the power-ups and the Pro+ Brain Gym packs live HERE, in
+// one place, so they're easy to retune: they're plain constants, not
+// owner settings. (The original two Brain Gym packs above keep their
+// owner-editable settings costs.)
+
+// Vonya power-ups — consumables bought with VAULT coins in the Coin
+// Shop, held in the player's inventory (player_powerups), and armed
+// for a single level run from the level's start screen. Second
+// Chance is spent from a level's fail screen instead.
+export const POWERUPS = [
+  {
+    key: "coin-magnet",
+    name: "Coin Magnet",
+    blurb: "For one level run, coins and money drift toward Vonya — easier catches, less chasing.",
+    cost: 150,
+  },
+  {
+    key: "fee-shield",
+    name: "Fee Shield",
+    blurb: "For one level run, blocks the first red fee that would have cost you — no lost points, no strike.",
+    cost: 100,
+  },
+  {
+    key: "slow-mo",
+    name: "Slow-Mo",
+    blurb: "For one level run, tap the Slow-Mo button mid-run and everything falling slows down for about 10 seconds.",
+    cost: 120,
+  },
+  {
+    key: "second-chance",
+    name: "Second Chance",
+    blurb: "Keep it in your pocket: after a run ends in Game Over, spend it to play that level again on the spot. Coins you already banked stay banked.",
+    cost: 200,
+  },
+] as const;
+
+export type PowerupKey = (typeof POWERUPS)[number]["key"];
+
+export const POWERUP_KEYS = POWERUPS.map((p) => p.key) as unknown as [
+  PowerupKey,
+  ...PowerupKey[],
+];
+
+// Brain Gym Pro+ packs — permanent unlocks (rows in the same
+// `unlocks` table as the original packs), bought with VAULT coins.
+export const BRAIN_GYM_PACKS = [
+  {
+    key: "money-math-pro-plus",
+    name: "Money Math Pro+",
+    blurb: "Extra rounds for the Coin Counter Pro drill: 12 rounds on one clock instead of 8, with the same 3 coins per correct answer.",
+    cost: 300,
+  },
+  {
+    key: "matching-pro",
+    name: "Matching Pro",
+    blurb: "A harder 12-pair matching board of advanced money words — Interest, Mortgage, Compound, and friends.",
+    cost: 250,
+  },
+  {
+    key: "timed-challenge",
+    name: "Timed Challenge",
+    blurb: "Money Match against the clock: clear all 8 pairs before the timer runs out.",
+    cost: 250,
+  },
+] as const;
+
+export type BrainGymPackKey = (typeof BRAIN_GYM_PACKS)[number]["key"];
+
+export const BRAIN_GYM_PACK_KEYS = BRAIN_GYM_PACKS.map((p) => p.key) as unknown as [
+  BrainGymPackKey,
+  ...BrainGymPackKey[],
+];
+
 export const ACCESSORIES = [
   { key: "cool-sunglasses", name: "Cool Sunglasses", cost: 75, blurb: "Classic dark shades for a cool-headed saver." },
   { key: "trendy-cap", name: "Trendy Cap", cost: 100, blurb: "A sporty cap for everyday money moves." },
@@ -140,6 +214,15 @@ const SETTING_DEFAULTS: Record<string, string> = {
   cost_money_math_pro: "250",
   cost_memory_plus_round: "10",
   cost_money_math_pro_round: "10",
+  // Pay It Forward: the Coin Shop's give-back section buys through
+  // its own Stripe link so workshop funding can be tracked (and
+  // priced) separately from the regular packs. PLACEHOLDER DEFAULT:
+  // until Vonya creates a dedicated Pay It Forward product in
+  // Stripe, this points at the existing 550-coin pack link — the
+  // buyer gets that pack's 550 coins as a thank-you, credited by the
+  // same webhook path as any pack purchase. She can paste a
+  // dedicated link in Owner settings any time.
+  pay_it_forward_link: "https://buy.stripe.com/8x23cx0Q79Z9dvZ2X29EI02",
 };
 
 // ---- Helpers --------------------------------------------------------------
@@ -468,6 +551,22 @@ async function getUnlockKeys(db: Db, playerKey: string): Promise<string[]> {
   return rows.map((r) => r.packKey);
 }
 
+// The player's power-up inventory: every catalog power-up with the
+// quantity they currently hold (0 when they've never bought one), so
+// the shop, the Vault, and the level start screens all read the same
+// counts from getState.
+async function getPowerups(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.playerPowerups)
+    .where(eq(schema.playerPowerups.playerKey, playerKey));
+  const byKey = new Map(rows.map((r) => [r.powerupKey, r.quantity]));
+  return POWERUPS.map((p) => ({
+    key: p.key as string,
+    quantity: Math.max(0, byKey.get(p.key) ?? 0),
+  }));
+}
+
 function shopFromSettings(have: Map<string, string>) {
   const num = (k: string, fallback: number) => {
     const v = Number(have.get(k));
@@ -497,6 +596,21 @@ function shopFromSettings(have: Map<string, string>) {
       cost: a.cost,
       milestoneOnly: a.key === "gold-star-shades",
     })),
+    powerups: POWERUPS.map((p) => ({
+      key: p.key,
+      name: p.name,
+      blurb: p.blurb,
+      cost: p.cost,
+    })),
+    brainGymPacks: BRAIN_GYM_PACKS.map((p) => ({
+      key: p.key,
+      name: p.name,
+      blurb: p.blurb,
+      cost: p.cost,
+    })),
+    // Pay It Forward's own Stripe link (owner-editable). Seeded with
+    // the 550-coin pack link as a placeholder — see SETTING_DEFAULTS.
+    payItForwardUrl: have.get("pay_it_forward_link") ?? "",
   };
 }
 
@@ -609,12 +723,21 @@ const playerShape = z.object({
   vjpRewardDiscount: z.number(),
   vjpReward: z
     .object({
-      rewardKey: z.enum(["tax-10-off", "free-consultation"]),
+      rewardKey: z.enum([
+        "tax-10-off",
+        "free-consultation",
+        "bookkeeping-10-off",
+        "business-formation-10-off",
+      ]),
       discount: z.number().nullable(),
       code: z.string(),
       claimedAt: z.string(),
     })
     .nullable(),
+  // The player's Vonya power-up inventory: every catalog power-up
+  // with the quantity currently held (bought in the Coin Shop, spent
+  // by arming them for a level run or on a Second Chance).
+  powerups: z.array(z.object({ key: z.string(), quantity: z.number() })),
 });
 
 const shopShape = z.object({
@@ -647,6 +770,25 @@ const shopShape = z.object({
       milestoneOnly: z.boolean(),
     }),
   ),
+  powerups: z.array(
+    z.object({
+      key: z.string(),
+      name: z.string(),
+      blurb: z.string(),
+      cost: z.number(),
+    }),
+  ),
+  brainGymPacks: z.array(
+    z.object({
+      key: z.string(),
+      name: z.string(),
+      blurb: z.string(),
+      cost: z.number(),
+    }),
+  ),
+  // The Pay It Forward section's own Stripe payment link
+  // (owner-editable; placeholder-defaulted to the 550-coin pack link).
+  payItForwardUrl: z.string(),
 });
 
 const notifySignupResponse = z.object({ email: z.string() });
@@ -679,6 +821,7 @@ export const Actions = {
       const garageCars = await getGarageCars(db, args.playerKey);
       const vaultHouses = await getVaultHouses(db, args.playerKey);
       const vjpReward = await getVjpReward(db, args.playerKey);
+      const powerups = await getPowerups(db, args.playerKey);
       const notifySignup = await getNotifySignup(db, args.playerKey);
       const daily = dailyInfoFor(player);
       // Gold Star Shades perk (while equipped): +5 coins on every
@@ -757,6 +900,7 @@ export const Actions = {
           notifySignup,
           vjpRewardDiscount: rewardDiscountFor(player.topPackKey),
           vjpReward,
+          powerups,
         },
         shop: shopFromSettings(have),
       };
@@ -3089,6 +3233,253 @@ export const Actions = {
     },
   }),
 
+  unlockBrainGymPack: defineAction({
+    description:
+      "Unlocks one of the Coin Shop's Pro+ Brain Gym packs (Money Math Pro+, Matching Pro, Timed Challenge) with VAULT coins at the catalog's fixed price — these packs are bought out of savings, and the spend is written to the Vault ledger. Permanent — the unlock lands in the same unlocks table as the original packs. Fails cleanly when already unlocked or the Vault balance is too low.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      packKey: z.enum(BRAIN_GYM_PACK_KEYS),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      balance: z.number(),
+      unlockedPacks: z.array(z.string()),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const unlocked = await getUnlockKeys(db, args.playerKey);
+      if (unlocked.includes(args.packKey)) {
+        return { ok: true, balance: player.vaultCoins, unlockedPacks: unlocked, error: null };
+      }
+      const pack = BRAIN_GYM_PACKS.find((p) => p.key === args.packKey);
+      const cost = pack?.cost ?? 0;
+      // Atomic conditional charge on the VAULT balance: the UPDATE
+      // only lands when the savings cover the cost.
+      const charged = await db
+        .update(schema.players)
+        .set({
+          vaultCoins: sql`${schema.players.vaultCoins} - ${cost}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.vaultCoins, cost),
+          ),
+        )
+        .returning({ vaultCoins: schema.players.vaultCoins });
+      const row = charged[0];
+      if (!row) {
+        return {
+          ok: false,
+          balance: player.vaultCoins,
+          unlockedPacks: unlocked,
+          error: `You need ${cost} coins in your Vault to unlock this pack — you have ${player.vaultCoins} saved. Move coins from your wallet in the Vault, or keep playing to earn more.`,
+        };
+      }
+      await logVaultTransaction(db, args.playerKey, `Brain Gym pack: ${pack?.name ?? args.packKey}`, -cost);
+      await db
+        .insert(schema.unlocks)
+        .values({ playerKey: args.playerKey, packKey: args.packKey })
+        .onConflictDoNothing();
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        balance: row.vaultCoins,
+        unlockedPacks: [...unlocked, args.packKey],
+        error: null,
+      };
+    },
+  }),
+
+  buyPowerup: defineAction({
+    description:
+      "Buys one Vonya power-up (Coin Magnet, Fee Shield, Slow-Mo, Second Chance) with VAULT coins at the catalog price and adds it to the player's power-up inventory; the spend is written to the Vault ledger. Fails cleanly when the Vault balance is too low.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      powerupKey: z.enum(POWERUP_KEYS),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      balance: z.number(),
+      quantity: z.number(),
+      powerups: z.array(z.object({ key: z.string(), quantity: z.number() })),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const item = POWERUPS.find((p) => p.key === args.powerupKey);
+      const cost = item?.cost ?? 0;
+      // Atomic conditional charge on the VAULT balance: lands only
+      // when the savings cover the price.
+      const charged = await db
+        .update(schema.players)
+        .set({
+          vaultCoins: sql`${schema.players.vaultCoins} - ${cost}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.vaultCoins, cost),
+          ),
+        )
+        .returning({ vaultCoins: schema.players.vaultCoins });
+      const row = charged[0];
+      if (!row) {
+        const powerups = await getPowerups(db, args.playerKey);
+        return {
+          ok: false,
+          balance: player.vaultCoins,
+          quantity: powerups.find((p) => p.key === args.powerupKey)?.quantity ?? 0,
+          powerups,
+          error: `You need ${cost} coins in your Vault for the ${item?.name ?? "power-up"} — you have ${player.vaultCoins} saved. Move coins from your wallet in the Vault, or keep playing to earn more.`,
+        };
+      }
+      await logVaultTransaction(db, args.playerKey, `Power-up: ${item?.name ?? args.powerupKey}`, -cost);
+      const now = new Date();
+      await db
+        .insert(schema.playerPowerups)
+        .values({ playerKey: args.playerKey, powerupKey: args.powerupKey, quantity: 1 })
+        .onConflictDoUpdate({
+          target: [schema.playerPowerups.playerKey, schema.playerPowerups.powerupKey],
+          set: {
+            quantity: sql`${schema.playerPowerups.quantity} + 1`,
+            updatedAt: now,
+          },
+        });
+      const powerups = await getPowerups(db, args.playerKey);
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        balance: row.vaultCoins,
+        quantity: powerups.find((p) => p.key === args.powerupKey)?.quantity ?? 0,
+        powerups,
+        error: null,
+      };
+    },
+  }),
+
+  activatePowerups: defineAction({
+    description:
+      "Arms the chosen power-ups for one level run: each chosen power-up's inventory count drops by 1 (the run consumes them whether the run is won or lost). Second Chance can't be armed — it's spent from the fail screen via useSecondChance. If any chosen power-up isn't in the inventory, nothing is consumed and the call fails cleanly.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      powerupKeys: z
+        .array(z.enum(["coin-magnet", "fee-shield", "slow-mo"]))
+        .min(1)
+        .max(3),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      activated: z.array(z.string()),
+      powerups: z.array(z.object({ key: z.string(), quantity: z.number() })),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      // De-dupe: arming the same power-up twice for one run is a no-op.
+      const wanted = [...new Set(args.powerupKeys)];
+      const spent: string[] = [];
+      for (const key of wanted) {
+        // Conditional decrement: lands only while a unit is in stock.
+        const dec = await db
+          .update(schema.playerPowerups)
+          .set({
+            quantity: sql`${schema.playerPowerups.quantity} - 1`,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(schema.playerPowerups.playerKey, args.playerKey),
+              eq(schema.playerPowerups.powerupKey, key),
+              gte(schema.playerPowerups.quantity, 1),
+            ),
+          )
+          .returning({ quantity: schema.playerPowerups.quantity });
+        if (!dec[0]) {
+          // Out of stock on this one: put back everything this call
+          // already spent, so a failed arming never eats a power-up.
+          for (const back of spent) {
+            await db
+              .update(schema.playerPowerups)
+              .set({
+                quantity: sql`${schema.playerPowerups.quantity} + 1`,
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(schema.playerPowerups.playerKey, args.playerKey),
+                  eq(schema.playerPowerups.powerupKey, back),
+                ),
+              );
+          }
+          const powerups = await getPowerups(db, args.playerKey);
+          const item = POWERUPS.find((p) => p.key === key);
+          return {
+            ok: false,
+            activated: [] as string[],
+            powerups,
+            error: `You're out of ${item?.name ?? "that power-up"} — buy more in the Coin Shop. Nothing was used.`,
+          };
+        }
+        spent.push(key);
+      }
+      const powerups = await getPowerups(db, args.playerKey);
+      ctx.invalidateQueries();
+      return { ok: true, activated: spent, powerups, error: null };
+    },
+  }),
+
+  useSecondChance: defineAction({
+    description:
+      "Spends one Second Chance power-up from the player's inventory so a level run that just ended in Game Over can be retried on the spot. Coins already banked by earlier runs are untouched — the server never claws back a recorded result. Fails cleanly when the player has none left.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      remaining: z.number(),
+      powerups: z.array(z.object({ key: z.string(), quantity: z.number() })),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const dec = await db
+        .update(schema.playerPowerups)
+        .set({
+          quantity: sql`${schema.playerPowerups.quantity} - 1`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.playerPowerups.playerKey, args.playerKey),
+            eq(schema.playerPowerups.powerupKey, "second-chance"),
+            gte(schema.playerPowerups.quantity, 1),
+          ),
+        )
+        .returning({ quantity: schema.playerPowerups.quantity });
+      const powerups = await getPowerups(db, args.playerKey);
+      const remaining =
+        powerups.find((p) => p.key === "second-chance")?.quantity ?? 0;
+      if (!dec[0]) {
+        return {
+          ok: false,
+          remaining,
+          powerups,
+          error: "You don't have a Second Chance left — they're in the Coin Shop.",
+        };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, remaining, powerups, error: null };
+    },
+  }),
+
   depositToVault: defineAction({
     description:
       "Moves coins from the player's spendable wallet into the Vault savings balance — no fees, no penalties — and awards any savings-goal milestone prizes the new balance earns.",
@@ -3351,16 +3742,26 @@ export const Actions = {
 
   claimVjpReward: defineAction({
     description:
-      "Claims the player's one real-world VJP Reward: purchasing ANY coin package (even the $1.99 one — the player's recorded hasPurchased flag) unlocks ONE one-time code per player per tax season, for the player's choice of a tax-prep discount or a free consultation at VJP Tax & Financial Services (the code expires April 15, 2027). The discount is tiered by the largest pack purchased at claim time — $1.99 pack → $10 off, $4.99 → $15 off, $9.99 → $20 off — and the claimed code keeps that locked-in amount. Claiming does NOT spend or remove any coins. A repeat claim returns the already-saved code, choice and discount instead of minting a second one.",
+      "Claims the player's one real-world VJP Reward: purchasing ANY coin package (even the $1.99 one — the player's recorded hasPurchased flag) unlocks ONE one-time code per player per tax season, for the player's choice of a tax-prep discount, a free consultation, $10 off bookkeeping services, or $10 off business formation at VJP Tax & Financial Services (the code expires April 15, 2027). The tax-prep discount is tiered by the largest pack purchased at claim time — $1.99 pack → $10 off, $4.99 → $15 off, $9.99 → $20 off — and the claimed code keeps that locked-in amount; the bookkeeping and business-formation choices are a flat $10 off at any tier. Claiming does NOT spend or remove any coins. A repeat claim returns the already-saved code, choice and discount instead of minting a second one.",
     request: z.object({
       playerKey: z.string().min(8).max(64),
-      rewardKey: z.enum(["tax-10-off", "free-consultation"]),
+      rewardKey: z.enum([
+        "tax-10-off",
+        "free-consultation",
+        "bookkeeping-10-off",
+        "business-formation-10-off",
+      ]),
     }),
     response: z.object({
       ok: z.boolean(),
       reward: z
         .object({
-          rewardKey: z.enum(["tax-10-off", "free-consultation"]),
+          rewardKey: z.enum([
+            "tax-10-off",
+            "free-consultation",
+            "bookkeeping-10-off",
+            "business-formation-10-off",
+          ]),
           discount: z.number().nullable(),
           code: z.string(),
           claimedAt: z.string(),
@@ -3385,11 +3786,16 @@ export const Actions = {
       }
       // The discount locks in NOW, from the largest pack purchased
       // so far — buying a bigger pack later can't change a claimed
-      // code. A free-consultation claim carries no discount amount.
+      // code. A free-consultation claim carries no discount amount;
+      // the bookkeeping and business-formation choices are a flat
+      // $10 off whatever tier the player is on.
       const discount =
         args.rewardKey === "tax-10-off"
           ? rewardDiscountFor(player.topPackKey)
-          : null;
+          : args.rewardKey === "bookkeeping-10-off" ||
+              args.rewardKey === "business-formation-10-off"
+            ? 10
+            : null;
       // Mint the code; the unique code index makes a (vanishingly
       // unlikely) collision fail the insert, so retry a few times
       // with fresh codes before giving up.

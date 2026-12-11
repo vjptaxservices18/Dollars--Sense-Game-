@@ -417,6 +417,9 @@ type View =
   | "play-math-pro"
   | "play-change"
   | "play-crossword"
+  | "play-math-pro-plus"
+  | "play-matching-pro"
+  | "play-timed-challenge"
   | "shop"
   | "terms"
   | "settings"
@@ -2157,6 +2160,96 @@ function TopUpPrompt({
   );
 }
 
+// The shortfall helper for the Coin Shop's VAULT-priced items (the
+// Pro+ Brain Gym packs and the Vonya power-ups): those buy out of
+// savings, so being short usually just means the coins are sitting
+// in the wallet. One tap moves exactly the shortfall across (free,
+// no fee — the game's own deposit), and then the purchase can be
+// confirmed. If wallet + Vault together still can't cover it, it
+// falls back to the usual guidance: top up or keep playing.
+function VaultShortfall({
+  playerKey,
+  player,
+  cost,
+  what,
+}: {
+  playerKey: string;
+  player: Player;
+  cost: number;
+  what: string;
+}) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const short = Math.max(0, cost - player.vaultCoins);
+  const canMove = player.coins >= short && short > 0;
+  const deposit = useMutation({
+    mutationFn: async (amount: number) =>
+      await api.depositToVault({ playerKey, amount }),
+    onSuccess: (data) => {
+      if (!data.ok) setError(data.error);
+      void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "That move didn't go through — please try again."),
+  });
+  useStuckSaveWatchdog(deposit.isPending, () => {
+    deposit.reset();
+    void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+    setError(STUCK_SAVE_MESSAGE);
+  });
+  return (
+    <div
+      className="w-full rounded-2xl border-2 border-[var(--accent)] bg-[var(--accent)]/10 px-4 py-3 text-left"
+      role="status"
+    >
+      <p className="font-display text-base font-black leading-snug">
+        {what} buys from your Vault — you&rsquo;re {short.toLocaleString()} coins
+        short there 🪙
+      </p>
+      <p className="mt-0.5 text-sm leading-snug text-[var(--dim)]">
+        Your Vault holds {player.vaultCoins.toLocaleString()} coins and your
+        wallet holds {player.coins.toLocaleString()}.
+        {canMove
+          ? " Move the difference over — it's free and takes a second."
+          : " Even together that's not quite enough yet: top up in the Coin Shop below, or keep playing and earn them free."}
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {canMove ? (
+          <button
+            type="button"
+            disabled={deposit.isPending}
+            onClick={() => {
+              setError(null);
+              deposit.mutate(short);
+            }}
+            aria-label={`Move ${short} coins from your wallet to your Vault`}
+            className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display text-sm font-black text-[var(--accent-ink)] disabled:opacity-60"
+          >
+            {deposit.isPending ? "Moving…" : `Move ${short.toLocaleString()} coins to the Vault`}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() =>
+              document
+                .getElementById("coin-packs")
+                ?.scrollIntoView({ behavior: "smooth", block: "start" })
+            }
+            className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display text-sm font-black text-[var(--accent-ink)]"
+          >
+            See the coin packs
+          </button>
+        )}
+      </div>
+      {error && (
+        <p className="mt-2 text-sm font-semibold text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ---- The Vault ---------------------------------------------------------------
 
 // One slim collapsible Vault section: a tappable header row (title, a
@@ -2267,12 +2360,15 @@ function VaultView({
   useStuckSaveWatchdog(withdraw.isPending, freeStuckMove);
 
   // ---- VJP Rewards: the real-world reward for buying any coin package ----
-  const [rewardChoice, setRewardChoice] = useState<
-    "tax-10-off" | "free-consultation" | null
-  >(null);
+  type RewardKey =
+    | "tax-10-off"
+    | "free-consultation"
+    | "bookkeeping-10-off"
+    | "business-formation-10-off";
+  const [rewardChoice, setRewardChoice] = useState<RewardKey | null>(null);
   const [rewardError, setRewardError] = useState<string | null>(null);
   const claimReward = useMutation({
-    mutationFn: async (rk: "tax-10-off" | "free-consultation") =>
+    mutationFn: async (rk: RewardKey) =>
       await api.claimVjpReward({ playerKey, rewardKey: rk }),
     onSuccess: (data) => {
       if (data.ok) {
@@ -2296,11 +2392,16 @@ function VaultView({
   });
   // The tax-prep discount is tiered by the largest pack purchased
   // ($10 / $15 / $20 off). Codes claimed before tiers existed carry
-  // no saved amount — they were worth the original $10.
+  // no saved amount — they were worth the original $10. The
+  // bookkeeping and business-formation choices are a flat $10 off.
   const rewardName = (k: string, discount?: number | null) =>
     k === "tax-10-off"
       ? `$${discount ?? 10} off tax prep`
-      : "Free consultation";
+      : k === "bookkeeping-10-off"
+        ? "$10 off bookkeeping services"
+        : k === "business-formation-10-off"
+          ? "$10 off business formation"
+          : "Free consultation";
 
   const nextMilestone = VAULT_MILESTONES.find((m) => !m.reached(player));
   const progressPct = nextMilestone
@@ -2551,8 +2652,9 @@ function VaultView({
           <>
             <p className="text-sm text-[var(--dim)]">
               Your code will be worth ${player.vjpRewardDiscount} off tax
-              prep — or choose a free consultation. Claiming never spends
-              your coins.
+              prep — or choose $10 off bookkeeping services, $10 off
+              business formation, or a free consultation. Claiming never
+              spends your coins.
             </p>
             {rewardChoice == null ? (
               <div className="mt-2 flex flex-col gap-2">
@@ -2561,6 +2663,14 @@ function VaultView({
                     {
                       key: "tax-10-off",
                       label: `💵 $${player.vjpRewardDiscount} off tax prep`,
+                    },
+                    {
+                      key: "bookkeeping-10-off",
+                      label: "📚 $10 off bookkeeping services",
+                    },
+                    {
+                      key: "business-formation-10-off",
+                      label: "🏢 $10 off business formation",
                     },
                     { key: "free-consultation", label: "💬 Free consultation" },
                   ] as const
@@ -2615,7 +2725,8 @@ function VaultView({
         ) : (
           <p className="text-sm text-[var(--dim)]">
             Buy any coin package — even the $1.99 one — and you earn a
-            real-world reward code: up to $20 off tax prep or a free
+            real-world reward code: up to $20 off tax prep, $10 off
+            bookkeeping services, $10 off business formation, or a free
             consultation at VJP Tax &amp; Financial Services.
           </p>
         )}
@@ -3442,7 +3553,9 @@ export function App() {
     // no-scroll shell as the levels: the whole grid fits on one
     // phone screen while matching, with no scrolling mid-game.
     view === "play-memory" ||
-    view === "play-memory-plus";
+    view === "play-memory-plus" ||
+    view === "play-matching-pro" ||
+    view === "play-timed-challenge";
 
   return (
     <div
@@ -3614,6 +3727,7 @@ export function App() {
                 difficulty={player.difficulty}
                 equipped={player.accessories.filter((a) => a.equipped).map((a) => a.key)}
                 stopNumber={1}
+                powerups={player.powerups}
               />
             )}
             {view === "play-level2" && (
@@ -3647,6 +3761,7 @@ export function App() {
                 equipped={player.accessories.filter((a) => a.equipped).map((a) => a.key)}
                 stopNumber={4}
                 career={player.career}
+                powerups={player.powerups}
               />
             )}
             {view === "play-level5" && (
@@ -3735,6 +3850,36 @@ export function App() {
             )}
             {view === "play-crossword" && (
               <CrosswordGame key="crossword" playerKey={playerKey} go={go} />
+            )}
+            {view === "play-math-pro-plus" && (
+              <CoinCountDrill
+                key="math-pro-plus"
+                mode="pro"
+                rounds={12}
+                title="Coin Counter Pro+"
+                playerKey={playerKey}
+                go={go}
+                difficulty={player.difficulty}
+              />
+            )}
+            {view === "play-matching-pro" && (
+              <MemoryMatch
+                key="matching-pro"
+                pairs={12}
+                exercise="memory-plus"
+                words={MATCH_WORDS_PRO}
+                title="Matching Pro"
+                playerKey={playerKey}
+                go={go}
+              />
+            )}
+            {view === "play-timed-challenge" && (
+              <TimedChallengeGame
+                key="timed-challenge"
+                playerKey={playerKey}
+                go={go}
+                difficulty={player.difficulty}
+              />
             )}
             {view === "shop" && (
               <ShopView player={player} shop={shop} playerKey={playerKey} go={go} />
@@ -5649,18 +5794,157 @@ function pickCoinValue(
   return values[0]?.[0] ?? 10;
 }
 
+// ---- Vonya power-ups (Coin Shop expansion) ----------------------------------
+// Consumables bought in the Coin Shop and held in the player's
+// inventory. Coin Magnet, Fee Shield and Slow-Mo are ARMED on a
+// level's start screen (the server consumes one of each armed
+// power-up when the run starts, via activatePowerups); Second Chance
+// is spent from a fail screen (useSecondChance). Wired into Coin
+// Catch and Bill Buster — the two falling-catch levels where all
+// three run power-ups naturally apply. Display info lives here; the
+// prices live in the server catalog (server/src/actions.ts POWERUPS).
+
+const POWERUP_DISPLAY: Record<string, { icon: string; name: string; short: string }> = {
+  "coin-magnet": { icon: "🧲", name: "Coin Magnet", short: "Money drifts toward Vonya" },
+  "fee-shield": { icon: "🛡️", name: "Fee Shield", short: "Blocks the first red fee" },
+  "slow-mo": { icon: "⏳", name: "Slow-Mo", short: "Slows the fall for ~10 seconds" },
+  "second-chance": { icon: "↩️", name: "Second Chance", short: "Retry a lost run on the spot" },
+};
+
+// The run power-ups a falling-catch level can arm (Second Chance is
+// not armable — it lives on the fail screen).
+const ARMABLE_POWERUPS = ["coin-magnet", "fee-shield", "slow-mo"] as const;
+
+function PowerupPicker({
+  inventory,
+  selected,
+  onToggle,
+  disabled,
+}: {
+  inventory: { key: string; quantity: number }[];
+  selected: string[];
+  onToggle: (key: string) => void;
+  disabled?: boolean;
+}) {
+  const owned = ARMABLE_POWERUPS.map((key) => ({
+    key,
+    quantity: inventory.find((p) => p.key === key)?.quantity ?? 0,
+  })).filter((p) => p.quantity > 0);
+  if (owned.length === 0) return null;
+  return (
+    <div className="w-full max-w-xs rounded-2xl border border-[var(--accent)]/50 bg-[var(--surface)]/85 px-3 py-2.5">
+      <p className="font-display text-sm font-black text-[var(--text)]">
+        ⚡ Your power-ups — tap to arm for this run
+      </p>
+      <div className="mt-1.5 flex flex-col gap-1.5">
+        {owned.map((p) => {
+          const info = POWERUP_DISPLAY[p.key];
+          const armed = selected.includes(p.key);
+          return (
+            <button
+              key={p.key}
+              type="button"
+              disabled={disabled}
+              onClick={() => onToggle(p.key)}
+              aria-pressed={armed}
+              aria-label={`${info?.name ?? p.key}: ${info?.short ?? ""}. You have ${p.quantity}. ${armed ? "Armed for this run — tap to disarm" : "Tap to arm for this run"}`}
+              className={`flex items-center justify-between gap-2 rounded-full px-3.5 py-2 font-display text-sm font-bold disabled:opacity-60 ${
+                armed
+                  ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                  : "bg-[var(--surface-2)] text-[var(--text)]"
+              }`}
+            >
+              <span>
+                {info?.icon} {info?.name}
+                <span className="ml-1.5 text-xs font-semibold opacity-80">×{p.quantity}</span>
+              </span>
+              <span className="text-xs font-black">{armed ? "ARMED ✓" : "Tap to arm"}</span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[11px] leading-snug text-[var(--dim)]">
+        An armed power-up is used up when the run starts — win or lose.
+      </p>
+    </div>
+  );
+}
+
+// The fail-screen Second Chance: spends one from the inventory
+// (server-side) and retries the level, keeping every coin already
+// banked by earlier runs. Renders nothing when the player has none.
+function SecondChanceButton({
+  playerKey,
+  inventory,
+  onRetry,
+}: {
+  playerKey: string;
+  inventory: { key: string; quantity: number }[];
+  onRetry: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const count = inventory.find((p) => p.key === "second-chance")?.quantity ?? 0;
+  const spend = useMutation({
+    mutationFn: async () => await api.useSecondChance({ playerKey }),
+    onSuccess: (data) => {
+      void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+      if (data.ok) {
+        setError(null);
+        onRetry();
+      } else {
+        setError(data.error);
+      }
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "That Second Chance didn't go through — please try again."),
+  });
+  useStuckSaveWatchdog(spend.isPending, () => {
+    spend.reset();
+    void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+    setError(STUCK_SAVE_MESSAGE);
+  });
+  if (count <= 0) return null;
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <button
+        type="button"
+        disabled={spend.isPending}
+        onClick={() => {
+          setError(null);
+          spend.mutate();
+        }}
+        aria-label={`Use a Second Chance — you have ${count} — and play this level again`}
+        className="rounded-full bg-[var(--mint)] px-6 py-3 font-display font-black text-[#06251b] disabled:opacity-60"
+      >
+        {spend.isPending ? "Using…" : `↩️ Second Chance ×${count} — play again`}
+      </button>
+      <p className="max-w-xs text-[11px] leading-snug text-[var(--dim)]">
+        Coins you already banked stay banked — the Second Chance just reopens the run.
+      </p>
+      {error && (
+        <p className="text-sm font-semibold text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function CoinCatch({
   playerKey,
   go,
   difficulty,
   equipped,
   stopNumber,
+  powerups,
 }: {
   playerKey: string;
   go: (v: View) => void;
   difficulty: Difficulty;
   equipped: string[];
   stopNumber: number;
+  powerups: { key: string; quantity: number }[];
 }) {
   const tuning = COIN_CATCH_TUNING[difficulty];
   const tuningRef = useRef(tuning);
@@ -5775,7 +6059,38 @@ function CoinCatch({
     // saver absorbs at most BAG_MISS_GRACE missed points per run.
     feeShieldUsed: false,
     missAbsorbed: 0,
+    // Fee Shield POWER-UP (armed on the start screen): blocks one
+    // red fee per run, separately from the Money Bag's own shield.
+    powerShieldUsed: false,
   });
+
+  // ---- Power-ups armed for the next run --------------------------------
+  // The picker toggles `armedSel`; pressing Start first spends the
+  // armed power-ups server-side (activatePowerups), then the run
+  // reads the activated set from activePowerRef. Slow-Mo is armed
+  // the same way but FIRED by its on-board button mid-run.
+  const [armedSel, setArmedSel] = useState<string[]>([]);
+  const [arming, setArming] = useState(false);
+  const [powerError, setPowerError] = useState<string | null>(null);
+  const activePowerRef = useRef<Set<string>>(new Set());
+  const slowmoEndsRef = useRef(0);
+  const [slowmoReady, setSlowmoReady] = useState(false);
+  const [slowmoOn, setSlowmoOn] = useState(false);
+  // Which shield fired last (Money Bag vs Fee Shield power-up) so
+  // the shield-moment banner names the right one.
+  const shieldKindRef = useRef<"bag" | "power">("bag");
+  const [shieldKind, setShieldKind] = useState<"bag" | "power">("bag");
+  const toggleArmed = useCallback((key: string) => {
+    setArmedSel((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  }, []);
+  const fireSlowmo = useCallback(() => {
+    slowmoEndsRef.current = performance.now() + 10000;
+    setSlowmoReady(false);
+    setSlowmoOn(true);
+    window.setTimeout(() => setSlowmoOn(false), 10000);
+  }, []);
 
   const record = useMutation({
     mutationFn: async (r: {
@@ -5834,8 +6149,11 @@ function CoinCatch({
 
   // The Money Bag just swallowed a fee: celebrate it on screen for a
   // couple of seconds so the player sees the shield working (and the
-  // HUD pill flips to "Shield used" for the rest of the run).
+  // HUD pill flips to "Shield used" for the rest of the run). The
+  // Fee Shield power-up celebrates through the same moment — the
+  // banner names whichever shield fired (shieldKindRef).
   const triggerShieldMoment = useCallback(() => {
+    setShieldKind(shieldKindRef.current);
     setShowShieldMoment(true);
     if (shieldMomentTimer.current != null) {
       window.clearTimeout(shieldMomentTimer.current);
@@ -5982,6 +6300,10 @@ function CoinCatch({
     // Money Bag benefits reset at the start of every run.
     s.feeShieldUsed = false;
     s.missAbsorbed = 0;
+    s.powerShieldUsed = false;
+    slowmoEndsRef.current = 0;
+    setSlowmoReady(activePowerRef.current.has("slow-mo"));
+    setSlowmoOn(false);
     if (bonusMomentTimer.current != null) {
       window.clearTimeout(bonusMomentTimer.current);
       bonusMomentTimer.current = null;
@@ -6008,6 +6330,46 @@ function CoinCatch({
     setSparkleAward(null);
     setPhase("playing");
   }, []);
+
+  // Start with whatever the picker has armed: spend the armed
+  // power-ups server-side first (they're consumed for this run),
+  // then start. With nothing armed it's just a plain start.
+  const handleStart = useCallback(async () => {
+    if (armedSel.length === 0) {
+      activePowerRef.current = new Set();
+      startGame();
+      return;
+    }
+    setArming(true);
+    setPowerError(null);
+    try {
+      const res = await api.activatePowerups({
+        playerKey,
+        powerupKeys: armedSel as ("coin-magnet" | "fee-shield" | "slow-mo")[],
+      });
+      if (!res.ok) {
+        setPowerError(res.error ?? "Those power-ups couldn't be armed — please try again.");
+        return;
+      }
+      activePowerRef.current = new Set(res.activated);
+      setArmedSel([]);
+      void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+      startGame();
+    } catch {
+      setPowerError("Those power-ups couldn't be armed — please try again.");
+    } finally {
+      setArming(false);
+    }
+  }, [armedSel, playerKey, queryClient, startGame]);
+
+  // A plain (re)start with no power-ups — Play again and the Second
+  // Chance retry both begin fresh runs this way.
+  const startPlain = useCallback(() => {
+    activePowerRef.current = new Set();
+    setArmedSel([]);
+    setPowerError(null);
+    startGame();
+  }, [startGame]);
 
   useEffect(() => {
     if (phase !== "playing") return;
@@ -6057,6 +6419,10 @@ function CoinCatch({
       // widens a touch and nearby money is pulled in — see the magnet
       // step in the item loop below.
       const hasBag = equippedRef.current.includes("money-bag");
+      // Coin Magnet POWER-UP (armed for this run): the same pull,
+      // without the bag. Either source turns the magnet on.
+      const magnetOn = hasBag || activePowerRef.current.has("coin-magnet");
+      const shieldArmed = activePowerRef.current.has("fee-shield");
       // Accessory perks (game-wide, active only while worn; several
       // worn perks all apply at once).
       const hasSunglasses = equippedRef.current.includes("cool-sunglasses");
@@ -6139,8 +6505,11 @@ function CoinCatch({
         s.bonus,
         tuningRef.current.bonusCap,
       );
+      // Slow-Mo POWER-UP: while its 10 seconds run, every fall is
+      // slowed to a calmer pace (the spawn rhythm is untouched).
+      const slowmoMult = slowmoEndsRef.current > now ? 0.55 : 1;
       const speedMult =
-        speedStepMultiplier(s.score) * (lightning ? BONUS_LIGHTNING_MULT : 1);
+        speedStepMultiplier(s.score) * (lightning ? BONUS_LIGHTNING_MULT : 1) * slowmoMult;
       const kept: FallingItem[] = [];
       for (const item of s.items) {
         item.y += item.vy * speedMult * dt;
@@ -6149,7 +6518,7 @@ function CoinCatch({
         // collected. Red fee bills are never pulled — dodging them is
         // still the player's job. Modest by design: a helper, not an
         // auto-win.
-        if (hasBag && (item.kind === "coin" || item.kind === "dollar")) {
+        if (magnetOn && (item.kind === "coin" || item.kind === "dollar")) {
           const ixNow = item.x * W;
           const iyNow = item.y * H;
           const dx = heroCx - ixNow;
@@ -6250,6 +6619,37 @@ function CoinCatch({
               color: "#8fe3a8",
               born: vnow,
             });
+            shieldKindRef.current = "bag";
+            triggerShieldMomentRef.current();
+          } else if (shieldArmed && !s.powerShieldUsed) {
+            // Fee Shield POWER-UP — the same once-per-run save, from
+            // the armed power-up instead of the bag: no −15 points,
+            // no strike, the same shield moment so it reads clearly.
+            s.powerShieldUsed = true;
+            sfxCorrect();
+            for (let k = 0; k < 12; k++) {
+              const ang = Math.random() * Math.PI * 2;
+              const speed = 0.16 * (0.4 + Math.random() * 0.9);
+              s.bursts.push({
+                x: item.x,
+                y: item.y,
+                vx: Math.cos(ang) * speed,
+                vy: Math.sin(ang) * speed - 0.2,
+                size: 0.009 * (0.6 + Math.random() * 0.8),
+                color: ["#bfe3ff", "#8fd0ff", "#f8d47c", "#ffffff"][k % 4] ?? "#bfe3ff",
+                born: vnow,
+                life: 650,
+                round: k % 3 !== 0,
+              });
+            }
+            s.floaters.push({
+              x: item.x,
+              y: item.y,
+              text: "🛡️ Power Shield!",
+              color: "#bfe3ff",
+              born: vnow,
+            });
+            shieldKindRef.current = "power";
             triggerShieldMomentRef.current();
           } else {
             s.hits += 1;
@@ -6686,7 +7086,8 @@ function CoinCatch({
 
       // Money Bag magnet field: a soft pulsing gold ring around Vonya
       // showing the pull radius, so players can see the helper working.
-      if (hasBag) {
+      // The Coin Magnet power-up lights the same ring while armed.
+      if (magnetOn) {
         ctx.save();
         const pulse = 0.75 + 0.25 * Math.sin(now / 350);
         ctx.globalAlpha = 0.16 * pulse + 0.08;
@@ -7179,12 +7580,28 @@ function CoinCatch({
               style={{ boxShadow: "0 12px 30px rgb(2 8 18 / 0.55), 0 0 26px rgb(127 176 105 / 0.45)" }}
             >
               <p className="font-display text-lg font-black text-[#8fe3a8]">
-                🛡️ Money Bag blocked a fee!
+                {shieldKind === "power" ? "🛡️ Fee Shield blocked a fee!" : "🛡️ Money Bag blocked a fee!"}
               </p>
               <p className="text-sm font-semibold text-[var(--text)]">
                 No points lost, no strike — that&rsquo;s your shield, used for this run.
               </p>
             </div>
+          </div>
+        )}
+        {phase === "playing" && slowmoReady && (
+          <button
+            type="button"
+            onClick={fireSlowmo}
+            aria-label="Use Slow-Mo: everything falling slows down for about 10 seconds"
+            className="absolute bottom-3 right-3 z-20 rounded-full bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--accent-ink)]"
+            style={{ boxShadow: "0 6px 18px rgb(2 8 18 / 0.5)" }}
+          >
+            ⏳ Slow-Mo
+          </button>
+        )}
+        {phase === "playing" && slowmoOn && (
+          <div className="pointer-events-none absolute bottom-3 right-3 z-20 rounded-full bg-[#06142a]/85 px-4 py-2.5 font-display text-sm font-black text-[var(--accent)]" role="status">
+            ⏳ Slowing…
           </div>
         )}
         {phase === "ready" && (
@@ -7208,13 +7625,25 @@ function CoinCatch({
             <p className="max-w-xs font-display text-sm font-bold text-[var(--accent)]">
               Every coin you catch is income you earned — that&apos;s where most money begins.
             </p>
+            <PowerupPicker
+              inventory={powerups}
+              selected={armedSel}
+              onToggle={toggleArmed}
+              disabled={arming}
+            />
+            {powerError && (
+              <p className="max-w-xs text-sm font-semibold text-[var(--danger)]" role="alert">
+                {powerError}
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={startGame}
-                className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)]"
+                onClick={() => void handleStart()}
+                disabled={arming}
+                className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
               >
-                Start catching
+                {arming ? "Arming…" : "Start catching"}
               </button>
               <button
                 type="button"
@@ -7304,13 +7733,32 @@ function CoinCatch({
                 onGo={() => go("play-level2")}
               />
             )}
+            {!result.won && (
+              <SecondChanceButton
+                playerKey={playerKey}
+                inventory={powerups}
+                onRetry={startPlain}
+              />
+            )}
+            <PowerupPicker
+              inventory={powerups}
+              selected={armedSel}
+              onToggle={toggleArmed}
+              disabled={arming}
+            />
+            {powerError && (
+              <p className="max-w-xs text-sm font-semibold text-[var(--danger)]" role="alert">
+                {powerError}
+              </p>
+            )}
             <div className="flex flex-wrap justify-center gap-2">
               <button
                 type="button"
-                onClick={startGame}
-                className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+                onClick={() => void handleStart()}
+                disabled={arming}
+                className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)] disabled:opacity-60"
               >
-                Play again
+                {arming ? "Arming…" : "Play again"}
               </button>
               <button
                 type="button"
@@ -10351,6 +10799,7 @@ function BillBuster({
   equipped,
   stopNumber,
   career,
+  powerups,
 }: {
   playerKey: string;
   go: (v: View) => void;
@@ -10358,6 +10807,7 @@ function BillBuster({
   equipped: string[];
   stopNumber: number;
   career: string | null;
+  powerups: { key: string; quantity: number }[];
 }) {
   const equippedRef = useRef(equipped);
   equippedRef.current = equipped;
@@ -10529,6 +10979,9 @@ function BillBuster({
     bonusMilestones: 0,
     // Money Bag: one late fee blocked per run.
     feeShieldUsed: false,
+    // Fee Shield POWER-UP (armed on the start screen): blocks one
+    // late fee per run, separately from the Money Bag's own shield.
+    powerShieldUsed: false,
     // Any card or decision sheet is open — the week stands still.
     cardOpen: false,
     ccOpened: false,
@@ -10560,6 +11013,30 @@ function BillBuster({
   }, []);
   const syncHudRef = useRef(syncHud);
   syncHudRef.current = syncHud;
+
+  // ---- Power-ups armed for the next run (same pattern as Coin
+  // Catch): the picker toggles armedSel; Start spends the armed
+  // power-ups server-side first, then the run reads activePowerRef.
+  const [armedSel, setArmedSel] = useState<string[]>([]);
+  const [arming, setArming] = useState(false);
+  const [powerError, setPowerError] = useState<string | null>(null);
+  const activePowerRef = useRef<Set<string>>(new Set());
+  const slowmoEndsRef = useRef(0);
+  const [slowmoReady, setSlowmoReady] = useState(false);
+  const [slowmoOn, setSlowmoOn] = useState(false);
+  const shieldKindRef = useRef<"bag" | "power">("bag");
+  const [shieldKind, setShieldKind] = useState<"bag" | "power">("bag");
+  const toggleArmed = useCallback((key: string) => {
+    setArmedSel((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  }, []);
+  const fireSlowmo = useCallback(() => {
+    slowmoEndsRef.current = performance.now() + 10000;
+    setSlowmoReady(false);
+    setSlowmoOn(true);
+    window.setTimeout(() => setSlowmoOn(false), 10000);
+  }, []);
 
   const record = useMutation({
     mutationFn: async (r: {
@@ -10639,6 +11116,7 @@ function BillBuster({
   }, [card, moment, billsDoneOpen]);
 
   const triggerShieldMoment = useCallback(() => {
+    setShieldKind(shieldKindRef.current);
     setShowShieldMoment(true);
     if (shieldMomentTimer.current != null) window.clearTimeout(shieldMomentTimer.current);
     shieldMomentTimer.current = window.setTimeout(() => {
@@ -10785,6 +11263,13 @@ function BillBuster({
     const hasBag = equippedRef.current.includes("money-bag");
     if (hasBag && !s.feeShieldUsed) {
       s.feeShieldUsed = true;
+      shieldKindRef.current = "bag";
+      triggerShieldMomentRef.current();
+    } else if (activePowerRef.current.has("fee-shield") && !s.powerShieldUsed) {
+      // Fee Shield POWER-UP: blocks this late fee the same way, once
+      // per run — the $25 never leaves the paycheck.
+      s.powerShieldUsed = true;
+      shieldKindRef.current = "power";
       triggerShieldMomentRef.current();
     } else {
       s.spent += BB_LATE_FEE;
@@ -11107,6 +11592,10 @@ function BillBuster({
     s.winBanked = false;
     s.bonusMilestones = 0;
     s.feeShieldUsed = false;
+    s.powerShieldUsed = false;
+    slowmoEndsRef.current = 0;
+    setSlowmoReady(activePowerRef.current.has("slow-mo"));
+    setSlowmoOn(false);
     s.cardOpen = false;
     s.ccOpened = false;
     s.subOpened = false;
@@ -11155,6 +11644,46 @@ function BillBuster({
     setSparkleAward(null);
     setPhase("playing");
   }, []);
+
+  // Start with whatever the picker has armed: spend the armed
+  // power-ups server-side first (they're consumed for this run),
+  // then start. With nothing armed it's just a plain start.
+  const handleStart = useCallback(async () => {
+    if (armedSel.length === 0) {
+      activePowerRef.current = new Set();
+      startGame();
+      return;
+    }
+    setArming(true);
+    setPowerError(null);
+    try {
+      const res = await api.activatePowerups({
+        playerKey,
+        powerupKeys: armedSel as ("coin-magnet" | "fee-shield" | "slow-mo")[],
+      });
+      if (!res.ok) {
+        setPowerError(res.error ?? "Those power-ups couldn't be armed — please try again.");
+        return;
+      }
+      activePowerRef.current = new Set(res.activated);
+      setArmedSel([]);
+      void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+      startGame();
+    } catch {
+      setPowerError("Those power-ups couldn't be armed — please try again.");
+    } finally {
+      setArming(false);
+    }
+  }, [armedSel, playerKey, queryClient, startGame]);
+
+  // A plain (re)start with no power-ups — Play again and the Second
+  // Chance retry both begin fresh runs this way.
+  const startPlain = useCallback(() => {
+    activePowerRef.current = new Set();
+    setArmedSel([]);
+    setPowerError(null);
+    startGame();
+  }, [startGame]);
 
   useEffect(() => {
     if (phase !== "playing") return;
@@ -11208,6 +11737,12 @@ function BillBuster({
       const hasBag = equippedRef.current.includes("money-bag");
       const hasSunglasses = equippedRef.current.includes("cool-sunglasses");
       const catchHalf = heroW * 0.52 * (hasBag ? 1.18 : 1);
+      // Coin Magnet POWER-UP (armed for this run): the same pull on
+      // must-pay envelopes, without the bag.
+      const magnetOn = hasBag || activePowerRef.current.has("coin-magnet");
+      // Slow-Mo POWER-UP: while its 10 seconds run, envelopes fall
+      // at a calmer pace (spawn timing and the week clock untouched).
+      const fallMult = slowmoEndsRef.current > now ? 0.55 : 1;
       const t = tuningRef.current;
 
       // ---- The week turning --------------------------------------
@@ -11356,11 +11891,11 @@ function BillBuster({
       // ---- Update + collide --------------------------------------
       const kept: BillItem[] = [];
       for (const item of s.items) {
-        item.y += item.vy * dt;
+        item.y += item.vy * dt * fallMult;
         // Money Bag magnet (Bill Buster mapping): the nearest
         // must-pay envelope falling close by is gently pulled
         // toward Vonya. Junk mail is never pulled.
-        if (hasBag && item.kind === "bill") {
+        if (magnetOn && item.kind === "bill") {
           const ixNow = item.x * W;
           const iyNow = item.y * H;
           const dx = heroCx - ixNow;
@@ -11788,7 +12323,8 @@ function BillBuster({
       }
 
       // Money Bag magnet field around Vonya, same as Levels 1–2.
-      if (hasBag) {
+      // The Coin Magnet power-up lights the same ring while armed.
+      if (magnetOn) {
         ctx.save();
         const pulse = 0.75 + 0.25 * Math.sin(now / 350);
         ctx.globalAlpha = 0.16 * pulse + 0.08;
@@ -12363,7 +12899,7 @@ function BillBuster({
               style={{ boxShadow: "0 12px 30px rgb(2 8 18 / 0.55), 0 0 26px rgb(127 176 105 / 0.45)" }}
             >
               <p className="font-display text-lg font-black text-[#8fe3a8]">
-                🛡️ Money Bag blocked a late fee!
+                {shieldKind === "power" ? "🛡️ Fee Shield blocked a late fee!" : "🛡️ Money Bag blocked a late fee!"}
               </p>
               <p className="text-sm font-semibold text-[var(--text)]">
                 No $25 fee this time — shield used for this run.
@@ -12767,6 +13303,22 @@ function BillBuster({
             </div>
           </div>
         )}
+        {phase === "playing" && slowmoReady && !card && !moment && (
+          <button
+            type="button"
+            onClick={fireSlowmo}
+            aria-label="Use Slow-Mo: everything falling slows down for about 10 seconds"
+            className="absolute bottom-3 right-3 z-20 rounded-full bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--accent-ink)]"
+            style={{ boxShadow: "0 6px 18px rgb(2 8 18 / 0.5)" }}
+          >
+            ⏳ Slow-Mo
+          </button>
+        )}
+        {phase === "playing" && slowmoOn && !card && !moment && (
+          <div className="pointer-events-none absolute bottom-3 right-3 z-20 rounded-full bg-[#06142a]/85 px-4 py-2.5 font-display text-sm font-black text-[var(--accent)]" role="status">
+            ⏳ Slowing…
+          </div>
+        )}
         {phase === "ready" && (
           <div className="absolute inset-0 overflow-y-auto bg-[#06142a]">
             <div className="flex min-h-full flex-col items-center justify-center gap-0.5 px-1.5 py-1 text-center">
@@ -12850,13 +13402,25 @@ function BillBuster({
             <p className="max-w-sm font-display text-base font-bold leading-snug text-[var(--accent)]">
               Pay the needs first — a <Term k="late-fee">late fee</Term> is paying extra for the same thing.
             </p>
+            <PowerupPicker
+              inventory={powerups}
+              selected={armedSel}
+              onToggle={toggleArmed}
+              disabled={arming}
+            />
+            {powerError && (
+              <p className="max-w-xs text-sm font-semibold text-[var(--danger)]" role="alert">
+                {powerError}
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={() => startGame()}
-                className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)]"
+                onClick={() => void handleStart()}
+                disabled={arming}
+                className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
               >
-                Start the week
+                {arming ? "Arming…" : "Start the week"}
               </button>
               <button
                 type="button"
@@ -12945,13 +13509,32 @@ function BillBuster({
                 onGo={() => go("play-level5")}
               />
             )}
+            {!result.won && (
+              <SecondChanceButton
+                playerKey={playerKey}
+                inventory={powerups}
+                onRetry={startPlain}
+              />
+            )}
+            <PowerupPicker
+              inventory={powerups}
+              selected={armedSel}
+              onToggle={toggleArmed}
+              disabled={arming}
+            />
+            {powerError && (
+              <p className="max-w-xs text-sm font-semibold text-[var(--danger)]" role="alert">
+                {powerError}
+              </p>
+            )}
             <div className="flex flex-wrap justify-center gap-2">
               <button
                 type="button"
-                onClick={startGame}
-                className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+                onClick={() => void handleStart()}
+                disabled={arming}
+                className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)] disabled:opacity-60"
               >
-                New week
+                {arming ? "Arming…" : "New week"}
               </button>
               <button
                 type="button"
@@ -23141,6 +23724,87 @@ function BrainGymView({
         </div>
       </div>
 
+      <div>
+        <h3 className="font-display text-lg font-bold">Pro+ packs</h3>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          The next level up — unlock once with coins in the{" "}
+          <button
+            type="button"
+            onClick={() => go("shop")}
+            className="font-bold text-[var(--accent)] underline"
+          >
+            Coin Shop
+          </button>
+          , then play free as often as you like. No per-round entry cost.
+        </p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        {(
+          [
+            {
+              key: "money-math-pro-plus",
+              view: "play-math-pro-plus" as View,
+              playLabel: "Play 12-round drill",
+              meta: "Unlocked · 12 rounds · one longer clock · 3 coins per correct answer",
+              lockedNote: "Needs the Money Math Pro pack's drill — supercharged. (You can play Pro+ even without Pro.)",
+            },
+            {
+              key: "matching-pro",
+              view: "play-matching-pro" as View,
+              playLabel: "Play Matching Pro",
+              meta: "Unlocked · 12 pairs · advanced money words · pays like Memory Plus",
+              lockedNote: "A harder board of advanced money words — Interest, Mortgage, Compound…",
+            },
+            {
+              key: "timed-challenge",
+              view: "play-timed-challenge" as View,
+              playLabel: "Play Timed Challenge",
+              meta: "Unlocked · 8 pairs · beat the clock · pays like Money Match",
+              lockedNote: "Money Match against the clock — clear the board before time runs out.",
+            },
+          ] as const
+        ).map((card) => {
+          const pack = shop.brainGymPacks.find((p) => p.key === card.key);
+          const owned = player.unlockedPacks.includes(card.key);
+          return (
+            <div
+              key={card.key}
+              className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+            >
+              <p className="font-display text-lg font-bold">{pack?.name ?? card.key}</p>
+              <p className="mt-1 flex-1 text-sm text-[var(--dim)]">
+                {owned ? pack?.blurb : card.lockedNote}
+              </p>
+              {owned && (
+                <p className="mt-2 text-xs font-bold uppercase tracking-wide text-[var(--mint)]">
+                  {card.meta}
+                </p>
+              )}
+              {owned ? (
+                <button
+                  type="button"
+                  onClick={() => go(card.view)}
+                  aria-label={`Play ${pack?.name ?? card.key}`}
+                  className="mt-3 rounded-full bg-[var(--accent)] px-5 py-3 font-display font-bold text-[var(--accent-ink)]"
+                >
+                  {card.playLabel}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => go("shop")}
+                  aria-label={`Unlock ${pack?.name ?? card.key} for ${pack?.cost ?? 0} coins in the Coin Shop`}
+                  className="mt-3 rounded-full bg-[var(--surface-2)] px-5 py-3 font-display font-bold text-[var(--text)]"
+                >
+                  🔒 Unlock in the Coin Shop · {pack?.cost ?? 0} coins
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
       <MindsetCard index={3} />
     </div>
   );
@@ -23573,6 +24237,26 @@ const MATCH_WORDS = [
   { word: "Wealth", icon: "🏦" },
 ];
 
+// Matching Pro's harder set: advanced money words, several sharing
+// icons or first letters with each other (Save/Savings, Interest/
+// Invest-family ideas) so the board takes real focus to clear. It
+// plays on the same 12-pair board and pays on the Memory Plus
+// schedule — the challenge is the vocabulary, not a new rulebook.
+const MATCH_WORDS_PRO = [
+  { word: "Interest", icon: "📈" },
+  { word: "Dividend", icon: "💵" },
+  { word: "Mortgage", icon: "🏠" },
+  { word: "Insurance", icon: "🛡️" },
+  { word: "Retire", icon: "🌅" },
+  { word: "Emergency", icon: "🚨" },
+  { word: "Principal", icon: "💰" },
+  { word: "Compound", icon: "🧮" },
+  { word: "Portfolio", icon: "📂" },
+  { word: "Equity", icon: "📜" },
+  { word: "Savings", icon: "🐷" },
+  { word: "Invest", icon: "📊" },
+];
+
 type MatchCard = {
   id: number;
   pair: number;
@@ -23615,17 +24299,29 @@ function MemoryMatch({
   playerKey,
   go,
   round,
+  words,
+  title,
+  onComplete,
 }: {
   pairs: number;
   exercise: "memory-match" | "memory-plus";
   playerKey: string;
   go: (v: View) => void;
   round?: number;
+  // Optional alternate word set (Matching Pro's harder vocabulary)
+  // and heading (so a variant board can name itself). onComplete
+  // fires once when the board is cleared — the Timed Challenge
+  // wrapper uses it to stop its clock.
+  words?: { word: string; icon: string }[];
+  title?: string;
+  onComplete?: () => void;
 }) {
   const recorder = useExerciseRecorder(playerKey);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
   const [cards] = useState<MatchCard[]>(() =>
     shuffled([
-      ...MATCH_WORDS.slice(0, pairs).flatMap((w, p) => [
+      ...(words ?? MATCH_WORDS).slice(0, pairs).flatMap((w, p) => [
         { id: p * 2, pair: p, word: w.word, icon: w.icon, kind: "pair" as const },
         { id: p * 2 + 1, pair: p, word: w.word, icon: w.icon, kind: "pair" as const },
       ]),
@@ -23655,6 +24351,7 @@ function MemoryMatch({
     if (done && !recordedRef.current) {
       recordedRef.current = true;
       sfxFinish();
+      onCompleteRef.current?.();
       recorder.mutate(
         { exercise, moves, pairs, completed: true, bonusCard: bonusBanked },
         { onSuccess: (d) => setAward(d.coinsAwarded) },
@@ -23753,7 +24450,7 @@ function MemoryMatch({
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h2 className="font-arcade arcade-shadow text-2xl sm:text-3xl">
-            Money Match {exercise === "memory-plus" ? "Plus" : ""}
+            {title ?? `Money Match ${exercise === "memory-plus" ? "Plus" : ""}`}
           </h2>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             Find all {pairs} pairs. Fewer moves = more coins. Round {round ?? 1} · Moves: {moves} · Matched: {matched.size}/{pairs}
@@ -23836,6 +24533,107 @@ function MemoryMatch({
           doneLabel="Back to Brain Gym"
         />
       )}
+    </div>
+  );
+}
+
+// ---- Timed Challenge (Brain Gym Pro+ pack) ----------------------------------
+// Money Match against the clock: the same free 8-pair board and the
+// same payout, but the player has one countdown — 120s Beginner /
+// 90s Intermediate / 75s Advanced — to clear every pair. Clearing it
+// in time pays exactly like a normal Money Match game (the board
+// records itself); running out of time covers the board with a
+// Time's Up sheet — no payout for an unfinished board, and a fresh
+// board is one tap away. The clock lives here in the wrapper; the
+// board only reports completion through onComplete.
+function TimedChallengeGame({
+  playerKey,
+  go,
+  difficulty,
+}: {
+  playerKey: string;
+  go: (v: View) => void;
+  difficulty: Difficulty;
+}) {
+  const totalSeconds =
+    difficulty === "beginner" ? 120 : difficulty === "advanced" ? 75 : 90;
+  const [attempt, setAttempt] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(totalSeconds);
+  const [completed, setCompleted] = useState(false);
+  const [expired, setExpired] = useState(false);
+
+  useEffect(() => {
+    if (completed || expired) return;
+    if (secondsLeft <= 0) {
+      setExpired(true);
+      sfxWrong();
+      return;
+    }
+    const t = setTimeout(() => setSecondsLeft((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [secondsLeft, completed, expired]);
+
+  const retry = () => {
+    setAttempt((a) => a + 1);
+    setSecondsLeft(totalSeconds);
+    setCompleted(false);
+    setExpired(false);
+  };
+
+  const pct = Math.max(0, Math.min(100, (secondsLeft / totalSeconds) * 100));
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <div className="flex items-center justify-between text-sm font-bold">
+          <span>⏱ Timed Challenge — clear all 8 pairs in time</span>
+          <span className={secondsLeft <= 15 && !completed ? "text-[var(--danger)]" : "text-[var(--accent)]"}>
+            {fmtClock(secondsLeft)}
+          </span>
+        </div>
+        <div className="mt-1.5 h-3 overflow-hidden rounded-full bg-[var(--surface-2)]">
+          <div
+            className={`h-full rounded-full transition-all ${secondsLeft <= 15 && !completed ? "bg-[var(--danger)]" : "bg-[var(--accent)]"}`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </div>
+      <div className="relative">
+        <MemoryMatch
+          key={`timed-${attempt}`}
+          pairs={8}
+          exercise="memory-match"
+          playerKey={playerKey}
+          go={go}
+          title="Timed Challenge"
+          onComplete={() => setCompleted(true)}
+        />
+        {expired && !completed && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 rounded-[var(--radius)] bg-[#06142a]/92 p-5 text-center">
+            <p className="font-arcade arcade-shadow text-3xl text-[var(--danger)]">Time&rsquo;s Up!</p>
+            <p className="max-w-xs text-sm leading-relaxed text-[var(--text)]">
+              The clock beat the board this time — no shame in it. Every try
+              trains your memory. Go again when you&rsquo;re ready!
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={retry}
+                className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => go("brain")}
+                className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+              >
+                Back to Brain Gym
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -24112,16 +24910,22 @@ function CoinCountDrill({
   playerKey,
   go,
   difficulty,
+  rounds,
+  title,
 }: {
   mode: "free" | "pro";
   playerKey: string;
   go: (v: View) => void;
   round?: number;
   difficulty?: Difficulty;
+  // Money Math Pro+ plays the Pro drill with extra rounds (12) on a
+  // proportionally longer single clock, under its own heading.
+  rounds?: number;
+  title?: string;
 }) {
   const pro = mode === "pro";
   const recorder = useExerciseRecorder(playerKey);
-  const TOTAL_ROUNDS = pro ? 8 : 5;
+  const TOTAL_ROUNDS = rounds ?? (pro ? 8 : 5);
   // Timing: the Pro drill runs on ONE clock for the whole run — 2:30
   // (Beginner) / 2:00 (Intermediate) / 1:20 (Advanced) for all 8 rounds
   // together, never resetting between rounds (see proRunSeconds). The
@@ -24130,7 +24934,9 @@ function CoinCountDrill({
   const timed = pro || difficulty === "advanced";
   const showHints = !pro && difficulty === "beginner";
   const ROUND_SECONDS = 15;
-  const runSeconds = proRunSeconds(difficulty);
+  const runSeconds = rounds
+    ? Math.round((proRunSeconds(difficulty) * rounds) / 8)
+    : proRunSeconds(difficulty);
 
   const [roundState, setRoundState] = useState(() => makeCountRound(pro));
   const [roundNum, setRoundNum] = useState(1);
@@ -24242,7 +25048,7 @@ function CoinCountDrill({
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h2 className="font-arcade arcade-shadow text-2xl sm:text-3xl">
-            Coin Counter Pro
+            {title ?? "Coin Counter Pro"}
           </h2>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             Round {Math.min(roundNum, TOTAL_ROUNDS)} of {TOTAL_ROUNDS} · Correct: {correct} ·
@@ -24981,6 +25787,11 @@ function ShopView({
   const queryClient = useQueryClient();
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [confirmPack, setConfirmPack] = useState<string | null>(null);
+  const [gymError, setGymError] = useState<string | null>(null);
+  const [confirmGymPack, setConfirmGymPack] = useState<string | null>(null);
+  const [powerError, setPowerError] = useState<string | null>(null);
+  const [confirmPowerup, setConfirmPowerup] = useState<string | null>(null);
+  const [powerNote, setPowerNote] = useState<string | null>(null);
 
   const unlock = useMutation({
     mutationFn: async (packKey: "memory-plus" | "money-math-pro") =>
@@ -25004,6 +25815,49 @@ function ShopView({
     setUnlockError(STUCK_SAVE_MESSAGE);
   });
 
+  const unlockGym = useMutation({
+    mutationFn: async (packKey: "money-math-pro-plus" | "matching-pro" | "timed-challenge") =>
+      await api.unlockBrainGymPack({ playerKey, packKey }),
+    onSuccess: (data) => {
+      if (data.ok) {
+        setGymError(null);
+        setConfirmGymPack(null);
+      } else {
+        setGymError(data.error);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+    },
+  });
+
+  useStuckSaveWatchdog(unlockGym.isPending, () => {
+    unlockGym.reset();
+    void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+    setGymError(STUCK_SAVE_MESSAGE);
+  });
+
+  const buyPower = useMutation({
+    mutationFn: async (powerupKey: "coin-magnet" | "fee-shield" | "slow-mo" | "second-chance") =>
+      await api.buyPowerup({ playerKey, powerupKey }),
+    onSuccess: (data, key) => {
+      if (data.ok) {
+        setPowerError(null);
+        setConfirmPowerup(null);
+        const name = POWERUP_DISPLAY[key]?.name ?? "Power-up";
+        setPowerNote(`✓ ${name} added — you now hold ${data.quantity}. Arm it on a level's start screen.`);
+      } else {
+        setPowerError(data.error);
+        setPowerNote(null);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+    },
+  });
+
+  useStuckSaveWatchdog(buyPower.isPending, () => {
+    buyPower.reset();
+    void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+    setPowerError(STUCK_SAVE_MESSAGE);
+  });
+
   return (
     <div className="flex flex-col gap-6">
       <div>
@@ -25018,6 +25872,21 @@ function ShopView({
           skip ahead.
         </p>
       </div>
+
+      <section className="rounded-[var(--radius)] border-2 border-[var(--accent)] bg-[var(--accent)]/10 p-4">
+        <p className="font-display text-lg font-bold">💛 Every purchase gives back</p>
+        <p className="mt-1 text-sm leading-relaxed text-[var(--text)]">
+          Every coin pack purchase helps fund free financial literacy workshops
+          in the community — real lessons, real workbooks, no cost to the
+          families who come.
+        </p>
+        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+          <strong className="text-[var(--text)]">Where your money goes:</strong>{" "}
+          purchases support the workshops and the game&rsquo;s free play, so
+          learning stays free for every player while the lessons reach further
+          into the community.
+        </p>
+      </section>
 
       <section>
         <h3 className="font-display text-lg font-bold">Brain Exercise Packs — unlock with coins</h3>
@@ -25106,11 +25975,204 @@ function ShopView({
         )}
       </section>
 
+      <section>
+        <h3 className="font-display text-lg font-bold">Brain Gym Pro+ Packs — unlock with Vault coins</h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Permanent unlocks bought out of your savings — your Vault holds{" "}
+          <strong className="text-[var(--text)]">{player.vaultCoins.toLocaleString()} coins</strong>.
+          Every Pro+ activity plays free once it&rsquo;s yours — no per-round
+          entry cost.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          {shop.brainGymPacks.map((pack) => {
+            const owned = player.unlockedPacks.includes(pack.key);
+            const confirming = confirmGymPack === pack.key;
+            return (
+              <div
+                key={pack.key}
+                className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+              >
+                <p className="font-display text-lg font-bold">{pack.name}</p>
+                <p className="mt-1 flex-1 text-sm text-[var(--dim)]">{pack.blurb}</p>
+                {owned ? (
+                  <>
+                    <p className="mt-3 font-bold text-[var(--mint)]">✓ Unlocked — yours forever</p>
+                    <button
+                      type="button"
+                      onClick={() => go("brain")}
+                      className="mt-2 rounded-full bg-[var(--surface-2)] px-5 py-3 font-display font-bold text-[var(--text)]"
+                    >
+                      Go play it
+                    </button>
+                  </>
+                ) : confirming ? (
+                  player.vaultCoins < pack.cost ? (
+                    <div className="mt-3">
+                      <VaultShortfall
+                        playerKey={playerKey}
+                        player={player}
+                        cost={pack.cost}
+                        what={pack.name}
+                      />
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex flex-col gap-2">
+                      <p className="text-sm font-semibold">
+                        Unlock for {pack.cost} coins from your Vault? Your Vault
+                        after: {player.vaultCoins - pack.cost} coins.
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={unlockGym.isPending}
+                          onClick={() => {
+                            setGymError(null);
+                            unlockGym.mutate(pack.key as "money-math-pro-plus" | "matching-pro" | "timed-challenge");
+                          }}
+                          className="flex-1 rounded-full bg-[var(--accent)] px-4 py-3 font-display font-bold text-[var(--accent-ink)] disabled:opacity-60"
+                        >
+                          Yes, unlock
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmGymPack(null)}
+                          className="flex-1 rounded-full bg-[var(--surface-2)] px-4 py-3 font-display font-bold text-[var(--text)]"
+                        >
+                          Not yet
+                        </button>
+                      </div>
+                    </div>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGymError(null);
+                      setConfirmGymPack(pack.key);
+                    }}
+                    aria-label={`Unlock ${pack.name} for ${pack.cost} coins`}
+                    className="mt-3 flex items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3 font-display font-bold text-[var(--accent-ink)]"
+                  >
+                    <CoinGlyph size={18} /> Unlock · {pack.cost} coins
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {gymError && (
+          <p className="mt-3 font-semibold text-[var(--danger)]" role="alert">
+            {gymError}
+          </p>
+        )}
+      </section>
+
+      <section>
+        <h3 className="font-display text-lg font-bold">⚡ Vonya Power-Ups — buy with Vault coins</h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Little boosts for the falling-catch levels (Coin Catch and Bill
+          Buster), bought out of your savings — your Vault holds{" "}
+          <strong className="text-[var(--text)]">{player.vaultCoins.toLocaleString()} coins</strong>.
+          Buy them here, then arm them on a level&rsquo;s start screen — an armed
+          power-up is used up when that run starts. Second Chance waits in your
+          pocket for a Game Over screen instead.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          {shop.powerups.map((item) => {
+            const owned = player.powerups.find((p) => p.key === item.key)?.quantity ?? 0;
+            const confirming = confirmPowerup === item.key;
+            const info = POWERUP_DISPLAY[item.key];
+            return (
+              <div
+                key={item.key}
+                className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4"
+              >
+                <p className="font-display text-lg font-bold">
+                  {info?.icon ?? "⚡"} {item.name}
+                  {owned > 0 && (
+                    <span className="ml-2 rounded-full bg-[var(--mint)]/20 px-2.5 py-0.5 align-middle text-xs font-black text-[var(--mint)]">
+                      You have {owned}
+                    </span>
+                  )}
+                </p>
+                <p className="mt-1 flex-1 text-sm text-[var(--dim)]">{item.blurb}</p>
+                {confirming ? (
+                  player.vaultCoins < item.cost ? (
+                    <div className="mt-3">
+                      <VaultShortfall
+                        playerKey={playerKey}
+                        player={player}
+                        cost={item.cost}
+                        what={item.name}
+                      />
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex flex-col gap-2">
+                      <p className="text-sm font-semibold">
+                        Buy one {item.name} for {item.cost} coins from your
+                        Vault? Your Vault after: {player.vaultCoins - item.cost}{" "}
+                        coins.
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={buyPower.isPending}
+                          onClick={() => {
+                            setPowerError(null);
+                            buyPower.mutate(item.key as "coin-magnet" | "fee-shield" | "slow-mo" | "second-chance");
+                          }}
+                          className="flex-1 rounded-full bg-[var(--accent)] px-4 py-3 font-display font-bold text-[var(--accent-ink)] disabled:opacity-60"
+                        >
+                          Yes, buy it
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmPowerup(null)}
+                          className="flex-1 rounded-full bg-[var(--surface-2)] px-4 py-3 font-display font-bold text-[var(--text)]"
+                        >
+                          Not yet
+                        </button>
+                      </div>
+                    </div>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPowerError(null);
+                      setPowerNote(null);
+                      setConfirmPowerup(item.key);
+                    }}
+                    aria-label={`Buy one ${item.name} for ${item.cost} coins`}
+                    className="mt-3 flex items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3 font-display font-bold text-[var(--accent-ink)]"
+                  >
+                    <CoinGlyph size={18} /> Buy · {item.cost} coins
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {powerNote && (
+          <p className="mt-3 font-semibold text-[var(--mint)]" role="status">
+            {powerNote}
+          </p>
+        )}
+        {powerError && (
+          <p className="mt-3 font-semibold text-[var(--danger)]" role="alert">
+            {powerError}
+          </p>
+        )}
+      </section>
+
       <section id="coin-packs">
         <h3 className="font-display text-lg font-bold">Coin packs — top up with real money</h3>
         <p className="mt-1 text-sm text-[var(--dim)]">
           Paid securely through Stripe. After paying, your coins are credited to
           your wallet.
+        </p>
+        <p className="mt-1.5 text-sm font-bold text-[var(--text)]">
+          🔞 Coin pack purchases are for adults 18 or older only.
         </p>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           {shop.coinPacks.map((pack) => (
@@ -25167,6 +26229,40 @@ function ShopView({
             Read the full Purchase Terms
           </button>
         </div>
+      </section>
+
+      <section className="rounded-[var(--radius)] border-2 border-[var(--mint)] bg-[var(--mint)]/10 p-4">
+        <p className="font-display text-lg font-bold">💚 Pay It Forward</p>
+        <p className="mt-1 text-sm leading-relaxed text-[var(--text)]">
+          Pay It Forward — your purchase helps fund free financial literacy
+          workshops for young people in the community. It&rsquo;s the gift that
+          gives back: a young person learns to budget, save, and build, because
+          someone like you went first.
+        </p>
+        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+          And you don&rsquo;t leave empty-handed — the{" "}
+          <strong className="text-[var(--text)]">550 coins</strong> from this
+          pack land in your wallet as our thank-you, and every purchase still
+          earns your VJP Reward, same as any pack.
+        </p>
+        <p className="mt-2 text-sm font-bold text-[var(--text)]">
+          🔞 Coin pack purchases are for adults 18 or older only.
+        </p>
+        {shop.payItForwardUrl ? (
+          <a
+            href={`${shop.payItForwardUrl}${shop.payItForwardUrl.includes("?") ? "&" : "?"}client_reference_id=${encodeURIComponent(playerKey)}`}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Pay It Forward — buy the 550-coin pack for $4.99 on Stripe and help fund free financial literacy workshops for young people"
+            className="mt-3 flex w-full items-center justify-center rounded-full bg-[var(--mint)] px-5 py-3 font-display font-bold text-[#06251b]"
+          >
+            💚 Pay It Forward · $4.99
+          </a>
+        ) : (
+          <p className="mt-3 w-full rounded-full bg-[var(--surface-2)] px-4 py-3 text-center text-sm font-semibold text-[var(--dim)]">
+            Pay It Forward is opening soon
+          </p>
+        )}
       </section>
 
       <section className="rounded-[var(--radius)] border border-[var(--accent)] bg-[var(--surface)] p-4">
@@ -30811,12 +31907,18 @@ const SETTING_LABELS: Record<string, { label: string; hint: string; kind: "url" 
   cost_money_math_pro: { label: "Unlock cost — Money Math Pro Pack (coins)", hint: "Starter cost: 250", kind: "coins" },
   cost_memory_plus_round: { label: "Per-round entry — Memory Plus activities (coins)", hint: "Starter cost: 10", kind: "coins" },
   cost_money_math_pro_round: { label: "Per-round entry — Money Math Pro activities (coins)", hint: "Starter cost: 10", kind: "coins" },
+  pay_it_forward_link: {
+    label: "Stripe payment link — Pay It Forward",
+    hint: "The Coin Shop's Pay It Forward section buys through this link, so workshop funding stays separate. For now it uses the 550-coin pack link — create a dedicated Pay It Forward product in Stripe and paste its link here whenever you're ready.",
+    kind: "url",
+  },
 };
 
 const SETTING_ORDER = [
   "stripe_pack100",
   "stripe_pack550",
   "stripe_pack1200",
+  "pay_it_forward_link",
   "price_pack100",
   "price_pack550",
   "price_pack1200",
@@ -30951,7 +32053,7 @@ function PurchaseTerms({ go }: { go: (v: View) => void }) {
     },
     {
       title: "Who can buy",
-      body: "You must be 18 or older to buy coin packs, or have the permission of a parent or guardian who is responsible for the purchase. By buying, you confirm that one of those is true.",
+      body: "You must be 18 or older to buy coin packs, or have the permission of a parent or guardian who is responsible for the purchase. By buying, you confirm that one of those is true. Coin pack purchases are for adults 18 or older only.",
     },
     {
       title: "Prices",
