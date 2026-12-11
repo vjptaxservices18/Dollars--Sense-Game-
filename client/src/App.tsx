@@ -24294,14 +24294,33 @@ function ResultBanner({
   // harder. Pure client replay — no coins, no pack, nothing to buy.
   stepUp?: { label: string; onStepUp: () => void } | null;
 }) {
+  // The results card renders as a FIXED overlay, never in flow.
+  // Brain Gym games play in the app's no-scroll shell (root is
+  // h-dvh + overflow-hidden and <main> doesn't scroll in game
+  // views), and the boards size themselves to nearly the whole
+  // screen — an in-flow banner after the board lands below the
+  // visible area with no way to scroll to it (owner playtest,
+  // Dec 10 2026: Money Match finished 8/8 but Play Again / the
+  // sharp line were trapped off-screen, only the marquee-lights
+  // sliver showing). As an overlay it is always fully on screen.
+  // z-[70] keeps it UNDER the Book Wisdom pop-up (z-[90]) and the
+  // repeat-play sponsor card (z-[85]): when a finish owes those,
+  // the player meets the tip first, then the sponsor card, then
+  // this card — the order the recorder raises them in.
   return (
     <div
-      className="rounded-[24px] border border-[var(--accent)] bg-[var(--surface)] p-5 text-center"
-      style={{ boxShadow: "0 14px 34px rgb(2 8 18 / 0.45), 0 0 22px rgb(232 179 60 / 0.2)" }}
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/55 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Game results"
     >
-      <div className="mb-3">
-        <MarqueeLights count={10} />
-      </div>
+      <div
+        className="max-h-full w-full max-w-md overflow-y-auto rounded-[24px] border border-[var(--accent)] bg-[var(--surface)] p-5 text-center"
+        style={{ boxShadow: "0 14px 34px rgb(2 8 18 / 0.45), 0 0 22px rgb(232 179 60 / 0.2)" }}
+      >
+        <div className="mb-3">
+          <MarqueeLights count={10} />
+        </div>
       <p className="font-display text-xl font-black">{message}</p>
       {sharp && (
         <p className="mt-2 font-display text-lg font-black text-[#7be3a8]">{sharp}</p>
@@ -24338,11 +24357,12 @@ function ResultBanner({
           {doneLabel}
         </button>
       </div>
-      {stepUp && (
-        <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
-          Step Up is free — same game, one level harder.
-        </p>
-      )}
+        {stepUp && (
+          <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+            Step Up is free — same game, one level harder.
+          </p>
+        )}
+      </div>
     </div>
   );
 }
