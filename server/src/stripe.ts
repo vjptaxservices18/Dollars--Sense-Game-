@@ -3,7 +3,9 @@
 // Flow:
 // 1. The shop's Buy buttons append ?client_reference_id=<playerKey> to
 //    Vonya's existing Stripe payment links (a one-line client change).
-//    Stripe stores that id on the checkout session.
+//    Stripe stores that id on the checkout session. The Brain Boost
+//    shelf's button appends ":bb" to the id instead — the marker that
+//    routes the credit through creditBrainBoostPack (+50 bonus).
 // 2. Stripe POSTs checkout.session.completed here. The signature is
 //    verified against STRIPE_WEBHOOK_SECRET (environment only — no
 //    secrets in code), the pack is identified from the amount paid
@@ -173,8 +175,17 @@ export async function handleStripeWebhook(
   }
 
   const ref = session.client_reference_id;
+  // Brain Boost checkouts are marked with a ":bb" suffix on the
+  // reference id (appended by the shop's Brain Boost button, the same
+  // client_reference_id approach the Pay It Forward section uses).
+  // Strip the marker to recover the player key; the flag routes the
+  // credit through creditBrainBoostPack so the +50 bonus lands too.
+  const brainBoost = typeof ref === "string" && ref.endsWith(":bb");
+  const bareRef = brainBoost && typeof ref === "string" ? ref.slice(0, -3) : ref;
   const playerKey =
-    typeof ref === "string" && ref.length >= 8 && ref.length <= 64 ? ref : null;
+    typeof bareRef === "string" && bareRef.length >= 8 && bareRef.length <= 64
+      ? bareRef
+      : null;
   let packKey =
     session.amount_total != null
       ? (PACK_BY_AMOUNT_CENTS[session.amount_total] ?? null)
@@ -189,13 +200,27 @@ export async function handleStripeWebhook(
     return { status: 200, body: { received: true, unmatched: true } };
   }
 
-  // Credit through the game's own action so every rule (pack size,
-  // +50 first-purchase bonus, VJP Rewards tier) matches the manual
-  // flow exactly. If this throws, no event row is written and Stripe
-  // will redeliver on our 500.
+  // Credit through the game's own actions so every rule (pack size,
+  // first-purchase bonus, VJP Rewards tier) matches the manual flow
+  // exactly. Brain Boost purchases go through creditBrainBoostPack,
+  // which adds the section's +50 bonus coins to the same base pack.
+  // If this throws, no event row is written and Stripe will redeliver
+  // on our 500.
+  const pack = packKey as "pack100" | "pack550" | "pack1200";
+  if (brainBoost) {
+    const result = await Actions.creditBrainBoostPack.handler(makeCtx(), {
+      playerKey,
+      packKey: pack,
+    });
+    recordEvent(eventId, type, session, playerKey, packKey, "credited");
+    console.log(
+      `[stripe] credited Brain Boost ${packKey} (+50 bonus) to player ${playerKey}: balance ${result.balance}`,
+    );
+    return { status: 200, body: { received: true, credited: packKey, brainBoost: true } };
+  }
   const result = await Actions.creditCoinPack.handler(makeCtx(), {
     playerKey,
-    packKey: packKey as "pack100" | "pack550" | "pack1200",
+    packKey: pack,
   });
   recordEvent(eventId, type, session, playerKey, packKey, "credited");
   console.log(

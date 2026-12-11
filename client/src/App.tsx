@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ApiResponse } from "./api";
+import { api, type ApiRequest, type ApiResponse } from "./api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import heroCutout from "./assets/hero-cutout.png";
@@ -431,6 +431,10 @@ const PLAYER_KEY_STORAGE = "ds-game-player-key";
 // which account this device is signed in as; the account's player key
 // is what the game actually plays as.
 const SESSION_TOKEN_STORAGE = "ds-game-session-token";
+// Friends: an invite code that arrived on the URL (?invite=…) is
+// kept here until the gift is claimed or the card is dismissed, so
+// it survives the cover screen and the account sign-in reload.
+const INVITE_STORAGE = "ds-game-invite-code";
 
 function getPlayerKey(): string {
   try {
@@ -1868,6 +1872,180 @@ function GlossaryHost() {
 }
 
 // ---------------------------------------------------------------------------
+// Vonya's Book Wisdom — after a finished Brain Gym game, one short tip
+// from the book pops up (issued by the server with the exercise
+// result; see recordExerciseResult). Tapping "Got it" claims +2 coins
+// from the server (claimWisdomBonus pays only against the parked
+// pending tip, exactly once) and closes the card. Like the glossary,
+// the card is rendered ONCE by <WisdomHost> at the App root and is
+// requested through a window event, so every Brain Gym exercise can
+// raise it without prop threading. The card has no other way out —
+// no backdrop tap, no Escape — "Got it" is the dismissal, and that
+// tap is what the +2 hangs on.
+// ---------------------------------------------------------------------------
+
+type WisdomPayload = { tipIndex: number; text: string; shopLine: boolean };
+
+const WISDOM_EVENT = "ds-book-wisdom";
+
+function requestBookWisdom(payload: WisdomPayload) {
+  window.dispatchEvent(
+    new CustomEvent<WisdomPayload>(WISDOM_EVENT, { detail: payload }),
+  );
+}
+
+function WisdomHost({ playerKey }: { playerKey: string }) {
+  const queryClient = useQueryClient();
+  const [wisdom, setWisdom] = useState<WisdomPayload | null>(null);
+
+  useEffect(() => {
+    const onWisdom = (e: Event) =>
+      setWisdom((e as CustomEvent<WisdomPayload>).detail);
+    window.addEventListener(WISDOM_EVENT, onWisdom);
+    return () => window.removeEventListener(WISDOM_EVENT, onWisdom);
+  }, []);
+
+  const claim = useMutation({
+    mutationFn: async (tipIndex: number) =>
+      await api.claimWisdomBonus({ playerKey, tipIndex }),
+    onSettled: () => {
+      // The server is the only source of truth for the +2: whatever
+      // the claim returned, refresh the wallet and close the card.
+      void queryClient.invalidateQueries({
+        queryKey: ["game-state", playerKey],
+      });
+      setWisdom(null);
+    },
+  });
+
+  if (!wisdom) return null;
+  return (
+    <div
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-5"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Vonya's Book Wisdom"
+    >
+      <div
+        className="w-full max-w-sm rounded-[24px] border-2 border-[var(--accent)] bg-[#0b2148] p-5 text-center"
+        style={{ boxShadow: "0 18px 44px rgb(2 8 18 / 0.65)" }}
+      >
+        <p className="font-arcade text-2xl text-[var(--accent)]">
+          📖 Vonya&rsquo;s Book Wisdom
+        </p>
+        <p className="mt-3 text-lg font-semibold leading-relaxed text-[var(--text)]">
+          {wisdom.text}
+        </p>
+        <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+          — From <em>Dollars &amp; Sense</em> · On Amazon
+        </p>
+        {wisdom.shopLine && (
+          <p className="mt-3 text-sm font-bold text-[var(--mint)]">
+            Brain Gym players: see the Brain Boost shelf in the Coin Shop.
+          </p>
+        )}
+        <button
+          type="button"
+          disabled={claim.isPending}
+          onClick={() => claim.mutate(wisdom.tipIndex)}
+          aria-label="Got it — collect 2 bonus coins"
+          className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
+        >
+          {claim.isPending ? "Adding…" : "Got it · +2 coins"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Brain Gym repeat-play sponsor card — after a player's 4th finished
+// play of the SAME Brain Gym game, the server flags the sponsor card
+// as due (and resets that game's counter). The recorder raises this
+// host through a window event, like the wisdom pop-up. It carries
+// the same VJP sponsor content as the roadmap sponsor breaks
+// ("Stress Less. Live More.", phone/website, rotating spotlight) but
+// is closable with ONE tap — no countdown. It renders at z-[85],
+// UNDER the wisdom pop-up (z-[90]): when both are owed after one
+// game, the player meets the tip first, then this card.
+// ---------------------------------------------------------------------------
+
+const BRAIN_SPONSOR_EVENT = "ds-brain-sponsor";
+
+function requestBrainSponsor() {
+  window.dispatchEvent(new CustomEvent(BRAIN_SPONSOR_EVENT));
+}
+
+function BrainSponsorHost() {
+  const [show, setShow] = useState(false);
+  const showsRef = useRef(0);
+
+  useEffect(() => {
+    const onShow = () => {
+      showsRef.current += 1;
+      setShow(true);
+    };
+    window.addEventListener(BRAIN_SPONSOR_EVENT, onShow);
+    return () => window.removeEventListener(BRAIN_SPONSOR_EVENT, onShow);
+  }, []);
+
+  if (!show) return null;
+  const spotlight =
+    VJP_SPOTLIGHTS[(showsRef.current - 1) % VJP_SPOTLIGHTS.length] ??
+    VJP_SPOTLIGHTS[0];
+  return (
+    <div
+      className="fixed inset-0 z-[85] flex items-center justify-center bg-black/60 p-5"
+      role="dialog"
+      aria-modal="true"
+      aria-label="A quick word from our sponsor, VJP Tax Services"
+    >
+      <div
+        className="relative w-full max-w-sm rounded-[24px] border-2 border-[var(--accent)] bg-[#06142a] p-5 text-center"
+        style={{ boxShadow: "0 18px 44px rgb(2 8 18 / 0.65)" }}
+      >
+        <button
+          type="button"
+          onClick={() => setShow(false)}
+          aria-label="Close sponsor card"
+          className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-base font-black text-[var(--text)]"
+        >
+          ✕
+        </button>
+        <p className="text-xs font-bold uppercase tracking-widest text-[var(--dim)]">
+          A quick word from our sponsor
+        </p>
+        <img
+          src={heroCutout}
+          alt=""
+          className="mx-auto mt-2 w-11"
+          style={{ imageRendering: "pixelated" }}
+        />
+        <p className="mt-1 font-arcade text-2xl leading-tight text-[var(--accent)]">
+          VJP Tax Services
+        </p>
+        <p className="font-display text-lg font-black leading-tight text-[var(--text)]">
+          Stress Less. Live More.
+        </p>
+        <p className="mx-auto mt-3 max-w-xs rounded-2xl border border-[var(--accent)]/50 bg-[var(--accent)]/10 px-3.5 py-2 text-sm font-semibold text-[var(--text)]">
+          {spotlight}
+        </p>
+        <p className="mt-3 text-sm font-bold text-[var(--text)]">
+          📞 562-249-8046 · vjptaxservices.com
+        </p>
+        <button
+          type="button"
+          onClick={() => setShow(false)}
+          className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+        >
+          Continue →
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Stuck-save watchdog — money-moving requests (Vault deposits and
 // withdrawals, accessory buys, pack unlocks) must never leave the page
 // looking frozen. These actions answer in well under a second, so if
@@ -2289,16 +2467,561 @@ function VaultFold({
   );
 }
 
+// ---------------------------------------------------------------------------
+// Friends — invite a friend, gift them coins, earn on acceptance,
+// and trade preset cheers. Lives in the Vault right after the
+// "Gifts to Give" fold. All of its data comes from getFriendsState;
+// the accept flow itself is the InviteGiftHost card (the manual
+// code entry here simply hands a typed code to that same card).
+// ---------------------------------------------------------------------------
+
+const FRIEND_GIFT_AMOUNTS = [25, 50, 100] as const;
+
+function FriendsSection({
+  player,
+  playerKey,
+  onInviteCode,
+}: {
+  player: Player;
+  playerKey: string;
+  onInviteCode: (code: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const friendsQuery = useQuery({
+    queryKey: ["friends-state", playerKey],
+    queryFn: () => api.getFriendsState({ playerKey }),
+  });
+  const data = friendsQuery.data;
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [codeInput, setCodeInput] = useState("");
+  const [sentCheerTo, setSentCheerTo] = useState<string | null>(null);
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["friends-state", playerKey] });
+    void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+  };
+
+  const sendGift = useMutation({
+    mutationFn: async (amount: (typeof FRIEND_GIFT_AMOUNTS)[number]) =>
+      await api.sendInviteGift({ playerKey, amount }),
+    onSuccess: (res) => {
+      if (res.ok) {
+        setMessage(
+          `🎁 Gift saved! ${res.giftCoins} coins are waiting on your invite link. When a new friend accepts, you earn +25 coins.`,
+        );
+        setError(null);
+        sfxWin();
+      } else {
+        setError(res.error);
+      }
+      refresh();
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "That gift didn't go through — please try again."),
+  });
+  useStuckSaveWatchdog(sendGift.isPending, () => {
+    sendGift.reset();
+    refresh();
+    setError(STUCK_SAVE_MESSAGE);
+  });
+
+  type CheerKeyArg = ApiRequest<typeof api, "sendCheer">["cheerKey"];
+  const sendCheer = useMutation({
+    mutationFn: async (args: { toPlayerKey: string; cheerKey: string }) =>
+      await api.sendCheer({
+        playerKey,
+        toPlayerKey: args.toPlayerKey,
+        cheerKey: args.cheerKey as CheerKeyArg,
+      }),
+    onSuccess: (res, args) => {
+      if (res.ok) {
+        setError(null);
+        setSentCheerTo(args.toPlayerKey);
+        setTimeout(() => setSentCheerTo(null), 3000);
+      } else {
+        setError(res.error);
+      }
+      refresh();
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "That cheer didn't go through — please try again."),
+  });
+
+  const inviteLink = data
+    ? `${window.location.origin}/?invite=${data.inviteCode}`
+    : "";
+
+  const copyLink = () => {
+    const done = () => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(inviteLink).then(done, () => setCopied(false));
+    } else {
+      setCopied(false);
+    }
+  };
+
+  const friendCount = data?.friends.length ?? 0;
+
+  return (
+    <VaultFold
+      title="👥 Friends"
+      hint={
+        friendsQuery.isPending
+          ? "Loading…"
+          : friendCount > 0
+            ? `${friendCount} ${friendCount === 1 ? "friend" : "friends"}`
+            : "New!"
+      }
+    >
+      <p className="text-sm text-[var(--dim)]">
+        Invite a friend. Gift them coins from your Vault. When they
+        join and accept, <strong className="text-[var(--text)]">you earn +25 coins</strong>.
+      </p>
+
+      {friendsQuery.isPending && (
+        <p className="mt-2 text-sm font-semibold text-[var(--dim)]" role="status">
+          Loading your Friends area…
+        </p>
+      )}
+      {friendsQuery.isError && (
+        <p className="mt-2 text-sm font-semibold text-[var(--danger)]" role="alert">
+          Friends didn&rsquo;t load just now.{" "}
+          <button
+            type="button"
+            onClick={() => void friendsQuery.refetch()}
+            className="font-black text-[var(--accent)] underline"
+          >
+            Try again
+          </button>
+        </p>
+      )}
+
+      {data && (
+        <>
+          <h4 className="font-display mt-3 text-base font-bold">🔗 Your invite link</h4>
+          <p className="mt-1 break-all rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/60 px-3.5 py-2.5 text-sm font-semibold select-all">
+            {inviteLink}
+          </p>
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={copyLink}
+              aria-label="Copy my invite link"
+              className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display text-sm font-black text-[var(--accent-ink)]"
+            >
+              {copied ? "Copied! ✓" : "Copy link"}
+            </button>
+            <span className="text-xs font-semibold text-[var(--dim)]">
+              Your code: <span className="font-black text-[var(--text)]">{data.inviteCode}</span>
+            </span>
+          </div>
+
+          <h4 className="font-display mt-4 text-base font-bold">🎁 Send a coin gift</h4>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            Paid from your Vault ({player.vaultCoins.toLocaleString()} saved). It
+            waits on your link until a new friend accepts it.
+          </p>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            If your friend does not accept in 30 days, your coins come back to
+            your Vault.
+          </p>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {FRIEND_GIFT_AMOUNTS.map((amt) => (
+              <button
+                key={amt}
+                type="button"
+                disabled={sendGift.isPending || player.vaultCoins < amt}
+                onClick={() => {
+                  setMessage(null);
+                  setError(null);
+                  sendGift.mutate(amt);
+                }}
+                aria-label={`Send a ${amt} coin gift to a friend`}
+                className="rounded-full bg-[var(--surface-2)] px-2 py-3 font-display font-bold text-[var(--text)] disabled:opacity-40"
+              >
+                {amt} coins
+              </button>
+            ))}
+          </div>
+          {data.sentPending.length > 0 && (
+            <ul className="mt-2 flex flex-col gap-1.5">
+              {data.sentPending.map((g, i) => (
+                <li
+                  key={`${g.createdAt}-${i}`}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2 text-sm"
+                >
+                  <span className="font-semibold">
+                    🎁 {g.giftCoins} coins — waiting for a friend
+                  </span>
+                  <span className="shrink-0 text-xs font-bold text-[var(--dim)]">
+                    {new Date(g.createdAt).toLocaleDateString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <h4 className="font-display mt-4 text-base font-bold">💌 Have a friend&rsquo;s code?</h4>
+          <div className="mt-2 flex gap-2">
+            <input
+              type="text"
+              value={codeInput}
+              onChange={(e) => setCodeInput(e.target.value)}
+              placeholder="DS-XXXX-XXXX"
+              aria-label="A friend's invite code"
+              className="min-w-0 flex-1 rounded-full border border-[var(--border)] bg-[var(--surface-2)]/60 px-4 py-2.5 text-sm font-semibold text-[var(--text)]"
+            />
+            <button
+              type="button"
+              disabled={codeInput.trim().length < 4}
+              onClick={() => onInviteCode(codeInput.trim().toUpperCase())}
+              aria-label="Find the gift on this code"
+              className="shrink-0 rounded-full bg-[var(--surface-2)] px-4 py-2.5 font-display text-sm font-black text-[var(--text)] disabled:opacity-40"
+            >
+              Find my gift
+            </button>
+          </div>
+        </>
+      )}
+
+      {message && (
+        <p className="mt-3 font-semibold text-[var(--mint)]" role="status">
+          {message}
+        </p>
+      )}
+      {error && (
+        <p className="mt-3 font-semibold text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      )}
+
+      {data && data.friends.length > 0 && (
+        <>
+          <h4 className="font-display mt-4 text-base font-bold">💚 Your friends</h4>
+          <div className="mt-2 flex flex-col gap-2">
+            {data.friends.map((f) => (
+              <div
+                key={f.playerKey}
+                className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2.5"
+              >
+                <p className="flex items-center justify-between gap-2 text-sm">
+                  <span className="font-display text-base font-black">{f.displayName}</span>
+                  <span className="shrink-0 text-xs font-bold text-[var(--dim)]">
+                    Friends since{" "}
+                    {new Date(f.since).toLocaleDateString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    })}
+                  </span>
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {data.cheerOptions.map((c) => (
+                    <button
+                      key={c.key}
+                      type="button"
+                      disabled={sendCheer.isPending}
+                      onClick={() =>
+                        sendCheer.mutate({ toPlayerKey: f.playerKey, cheerKey: c.key })
+                      }
+                      aria-label={`Send ${f.displayName} the cheer: ${c.text}`}
+                      className="rounded-full border border-[var(--accent)]/50 bg-[var(--accent)]/10 px-3 py-1.5 text-xs font-bold text-[var(--text)] disabled:opacity-50"
+                    >
+                      {c.text}
+                    </button>
+                  ))}
+                </div>
+                {sentCheerTo === f.playerKey && (
+                  <p className="mt-1.5 text-xs font-bold text-[var(--mint)]" role="status">
+                    Sent! 💛
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {data && data.cheersReceived.length > 0 && (
+        <>
+          <h4 className="font-display mt-4 text-base font-bold">📣 Cheers for you</h4>
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {data.cheersReceived.map((c) => (
+              <li
+                key={c.id}
+                className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2 text-sm"
+              >
+                <span className="font-semibold">
+                  <span className="font-black">{c.fromName}:</span> {c.text}
+                </span>
+                <span className="block text-xs font-bold text-[var(--dim)]">
+                  {new Date(c.createdAt).toLocaleDateString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  })}{" "}
+                  ·{" "}
+                  {new Date(c.createdAt).toLocaleTimeString("en-US", {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {data && data.friends.length === 0 && (
+        <p className="mt-3 text-sm font-semibold text-[var(--text)]">
+          No friends linked yet — share your link and send a gift to get started. 💛
+        </p>
+      )}
+    </VaultFold>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Invite gift card — what a friend sees when they open an invite
+// link (?invite=CODE). One card, one clear choice: Accept, and the
+// waiting coins land in their wallet while the sender earns +25.
+// Every other state (own link, already friends, already playing, no
+// gift waiting, bad code) gets its own short, friendly card — and
+// pays nothing, exactly as the server rules it.
+// ---------------------------------------------------------------------------
+
+type InviteUiState =
+  | "available"
+  | "accepted"
+  | "own"
+  | "friends"
+  | "already-playing"
+  | "no-gift"
+  | "not-found";
+
+function InviteGiftHost({
+  playerKey,
+  code,
+  onClose,
+}: {
+  playerKey: string;
+  code: string;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const preview = useQuery({
+    queryKey: ["invite-preview", playerKey, code],
+    queryFn: () => api.previewInvite({ playerKey, code }),
+    retry: false,
+  });
+  const [claimed, setClaimed] = useState<{ giftCoins: number; senderName: string | null } | null>(null);
+  const [refusedState, setRefusedState] = useState<InviteUiState | null>(null);
+
+  const claim = useMutation({
+    mutationFn: async () => await api.claimInvite({ playerKey, code }),
+    onSuccess: (res) => {
+      if (res.ok) {
+        setClaimed({ giftCoins: res.giftCoins, senderName: res.senderName });
+        sfxWin();
+      } else {
+        setRefusedState(res.state as InviteUiState);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+      void queryClient.invalidateQueries({ queryKey: ["friends-state", playerKey] });
+    },
+  });
+
+  const state: InviteUiState | null = claimed
+    ? "accepted"
+    : (refusedState ?? (preview.data?.state as InviteUiState | undefined) ?? null);
+  const senderName = claimed?.senderName ?? preview.data?.senderName ?? "A friend";
+  const giftCoins = claimed?.giftCoins ?? preview.data?.giftCoins ?? 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-[88] flex items-center justify-center bg-black/60 p-5"
+      role="dialog"
+      aria-modal="true"
+      aria-label="A friend sent you a gift"
+    >
+      <div
+        className="w-full max-w-sm rounded-[24px] border-2 border-[var(--accent)] bg-[#0b2148] p-5 text-center"
+        style={{ boxShadow: "0 18px 44px rgb(2 8 18 / 0.65)" }}
+      >
+        {preview.isPending && !state && (
+          <p className="text-base font-semibold text-[var(--text)]" role="status">
+            Checking your gift… 🎁
+          </p>
+        )}
+        {preview.isError && !state && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎁 One moment</p>
+            <p className="mt-3 text-base font-semibold text-[var(--text)]">
+              We couldn&rsquo;t check that invite just now. Your coins and progress are safe.
+            </p>
+            <button
+              type="button"
+              onClick={() => void preview.refetch()}
+              className="mt-4 rounded-full bg-[var(--accent)] px-6 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-2 block w-full py-1 text-sm font-bold text-[var(--dim)]"
+            >
+              Not now
+            </button>
+          </>
+        )}
+        {state === "available" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎁 A gift for you!</p>
+            <p className="mt-3 text-lg font-semibold leading-relaxed text-[var(--text)]">
+              {senderName} sent you{" "}
+              <strong className="text-[var(--accent)]">{giftCoins} coins</strong> to
+              start your money journey.
+            </p>
+            <button
+              type="button"
+              disabled={claim.isPending}
+              onClick={() => claim.mutate()}
+              aria-label={`Accept ${giftCoins} gift coins from ${senderName}`}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
+            >
+              {claim.isPending ? "Adding…" : "Accept my gift 🎁"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-2 block w-full py-1 text-sm font-bold text-[var(--dim)]"
+            >
+              No thanks
+            </button>
+          </>
+        )}
+        {state === "accepted" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎉 It&rsquo;s yours!</p>
+            <p className="mt-3 text-lg font-semibold leading-relaxed text-[var(--text)]">
+              {giftCoins} coins are in your wallet. You and {senderName} are
+              friends now — welcome to Dollars &amp; Sense! 💛
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Start playing
+            </button>
+          </>
+        )}
+        {state === "own" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">💛 That&rsquo;s your link</p>
+            <p className="mt-3 text-base font-semibold leading-relaxed text-[var(--text)]">
+              This is your own invite link. Send it to a friend — when they
+              join and accept your gift, you earn +25 coins.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Got it
+            </button>
+          </>
+        )}
+        {state === "friends" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">💚 Already friends!</p>
+            <p className="mt-3 text-base font-semibold leading-relaxed text-[var(--text)]">
+              You and {senderName} are already linked. Send them a cheer
+              from the Friends section in your Vault.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Got it
+            </button>
+          </>
+        )}
+        {state === "already-playing" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">💛 Already playing</p>
+            <p className="mt-3 text-base font-semibold leading-relaxed text-[var(--text)]">
+              Gifts are for brand-new players — but we&rsquo;re glad
+              you&rsquo;re here. Keep playing!
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Got it
+            </button>
+          </>
+        )}
+        {state === "no-gift" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎁 No gift waiting</p>
+            <p className="mt-3 text-base font-semibold leading-relaxed text-[var(--text)]">
+              {senderName} hasn&rsquo;t left a gift on this link right
+              now — come on in and play anyway!
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Start playing
+            </button>
+          </>
+        )}
+        {state === "not-found" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🔗 Link not found</p>
+            <p className="mt-3 text-base font-semibold leading-relaxed text-[var(--text)]">
+              This invite code doesn&rsquo;t match anyone. Ask your
+              friend to send the link again.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Got it
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function VaultView({
   player,
   shop,
   playerKey,
   go,
+  onInviteCode,
 }: {
   player: Player;
   shop: Shop;
   playerKey: string;
   go: (v: View) => void;
+  onInviteCode: (code: string) => void;
 }) {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
@@ -2768,9 +3491,11 @@ function VaultView({
           </p>
         )}
         <p className="mt-2 text-sm font-semibold text-[var(--mint)]">
-          Giving opens when Friends arrives at the public launch. 💛
+          Coin gifts for friends live in the Friends section just below. 💛
         </p>
       </VaultFold>
+
+      <FriendsSection player={player} playerKey={playerKey} onInviteCode={onInviteCode} />
 
       <VaultFold
         title="🚗 Car Accessories"
@@ -3351,6 +4076,41 @@ function SplashScreen({
 
 export function App() {
   const [playerKey] = useState(getPlayerKey);
+  // Friends invite: a code from the URL (?invite=…) wins; otherwise
+  // a code saved from an earlier visit (or typed into the Friends
+  // area) still waiting to be claimed. The URL is cleaned once the
+  // code is captured so a refresh or share never re-triggers it.
+  const [inviteCode, setInviteCode] = useState<string | null>(() => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get("invite");
+      if (fromUrl) {
+        window.localStorage.setItem(INVITE_STORAGE, fromUrl);
+        const url = new URL(window.location.href);
+        url.searchParams.delete("invite");
+        window.history.replaceState(null, "", url.toString());
+        return fromUrl;
+      }
+      return window.localStorage.getItem(INVITE_STORAGE);
+    } catch {
+      return null;
+    }
+  });
+  const takeInviteCode = useCallback((code: string) => {
+    try {
+      window.localStorage.setItem(INVITE_STORAGE, code);
+    } catch {
+      /* storage unavailable — the card still shows for this visit */
+    }
+    setInviteCode(code);
+  }, []);
+  const clearInviteCode = useCallback(() => {
+    try {
+      window.localStorage.removeItem(INVITE_STORAGE);
+    } catch {
+      /* storage unavailable — nothing to clear */
+    }
+    setInviteCode(null);
+  }, []);
   // If this device has an account session token, make sure the game is
   // playing as that account's profile (e.g. after signing in on a new
   // device, or if the saved key drifted). Runs once per key change.
@@ -3383,6 +4143,25 @@ export function App() {
   }, [playerKey]);
   const [splashOpen, setSplashOpen] = useState(true);
   const [view, setView] = useState<View>("home");
+  // Brain Gym "Play Again": every Brain Gym play view is keyed by
+  // this session counter; a result screen's Play Again button raises
+  // a window event and bumping the counter remounts the current game
+  // fresh, at the same settings. (For the paid pro rounds the
+  // remount lands back on PaidRound's entry screen, where the usual
+  // per-round entry charge applies.)
+  const [brainSession, setBrainSession] = useState(0);
+  useEffect(() => {
+    const again = () => {
+      setBrainSession((s) => s + 1);
+      requestAnimationFrame(() => window.scrollTo({ top: 0 }));
+    };
+    window.addEventListener("ds-play-again", again);
+    return () => window.removeEventListener("ds-play-again", again);
+  }, []);
+  // Money Match "Step Up": extra difficulty rungs taken on the free
+  // Money Match board this visit (0 = the player's own difficulty).
+  // Reset whenever the player navigates away from the board.
+  const [memoryStep, setMemoryStep] = useState(0);
   const [tipIndex, setTipIndex] = useState(() =>
     Math.floor(Math.random() * MINDSET_TIPS.length),
   );
@@ -3500,6 +4279,9 @@ export function App() {
   const go = useCallback(
     (next: View) => {
       setView(next);
+      // Leaving the Money Match board ends any Step Up climb — the
+      // next visit starts at the player's own difficulty again.
+      if (next !== "play-memory") setMemoryStep(0);
       if (next === "home") {
         setTipIndex((i) => i + 1);
         void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
@@ -3717,7 +4499,13 @@ export function App() {
             )}
             {view === "levels" && <LevelsView player={player} go={go} playerKey={playerKey} />}
             {view === "vault" && (
-              <VaultView player={player} shop={shop} playerKey={playerKey} go={go} />
+              <VaultView
+                player={player}
+                shop={shop}
+                playerKey={playerKey}
+                go={go}
+                onInviteCode={takeInviteCode}
+              />
             )}
             {view === "play-level1" && (
               <CoinCatch
@@ -3812,48 +4600,75 @@ export function App() {
             {view === "brain" && (
               <BrainGymView player={player} shop={shop} go={go} difficulty={player.difficulty} />
             )}
-            {view === "play-memory" && (
-              <MemoryMatch
-                key="memory"
-                pairs={player.difficulty === "advanced" ? 12 : 8}
-                exercise="memory-match"
-                playerKey={playerKey}
-                go={go}
-              />
-            )}
+            {view === "play-memory" &&
+              (() => {
+                // Step Up ladder: the player's own difficulty rung,
+                // plus any Step Ups taken this visit. Board grows
+                // 8 → 10 → 12 pairs up the ladder; at the top rung
+                // no Step Up is offered.
+                const baseIdx = Math.max(
+                  0,
+                  DIFFICULTY_ORDER.indexOf(player.difficulty),
+                );
+                const effIdx = Math.min(2, baseIdx + memoryStep);
+                const nextIdx = Math.min(2, effIdx + 1);
+                return (
+                  <MemoryMatch
+                    key={`memory-${brainSession}`}
+                    pairs={[8, 10, 12][effIdx] ?? 8}
+                    exercise="memory-match"
+                    playerKey={playerKey}
+                    go={go}
+                    stepUp={
+                      effIdx < 2
+                        ? {
+                            label: DIFFICULTY_INFO[DIFFICULTY_ORDER[nextIdx] ?? "advanced"].label,
+                            onStepUp: () => {
+                              setMemoryStep((s) => Math.min(2, s + 1));
+                              setBrainSession((s) => s + 1);
+                              requestAnimationFrame(() =>
+                                window.scrollTo({ top: 0 }),
+                              );
+                            },
+                          }
+                        : null
+                    }
+                  />
+                );
+              })()}
             {view === "play-memory-plus" && (
-              <PaidRound key="memory-plus" exercise="memory-plus" playerKey={playerKey} go={go} difficulty={player.difficulty}>
+              <PaidRound key={`memory-plus-${brainSession}`} exercise="memory-plus" playerKey={playerKey} go={go} difficulty={player.difficulty}>
                 {(round) => (
                   <MemoryMatch pairs={12} exercise="memory-plus" playerKey={playerKey} go={go} round={round} />
                 )}
               </PaidRound>
             )}
             {view === "play-sequence" && (
-              <PaidRound key="sequence" exercise="memory-plus" playerKey={playerKey} go={go} difficulty={player.difficulty}>
+              <PaidRound key={`sequence-${brainSession}`} exercise="memory-plus" playerKey={playerKey} go={go} difficulty={player.difficulty}>
                 {(round) => <SequenceRecall playerKey={playerKey} go={go} round={round} />}
               </PaidRound>
             )}
             {view === "play-count" && (
-              <CountTheCashDrill key="count" playerKey={playerKey} go={go} difficulty={player.difficulty} />
+              <CountTheCashDrill key={`count-${brainSession}`} playerKey={playerKey} go={go} difficulty={player.difficulty} />
             )}
             {view === "play-math-pro" && (
-              <PaidRound key="math-pro" exercise="money-math-pro" playerKey={playerKey} go={go} difficulty={player.difficulty}>
+              <PaidRound key={`math-pro-${brainSession}`} exercise="money-math-pro" playerKey={playerKey} go={go} difficulty={player.difficulty}>
                 {(round) => (
                   <CoinCountDrill mode="pro" playerKey={playerKey} go={go} round={round} difficulty={player.difficulty} />
                 )}
               </PaidRound>
             )}
             {view === "play-change" && (
-              <PaidRound key="change" exercise="money-math-pro" playerKey={playerKey} go={go} difficulty={player.difficulty}>
+              <PaidRound key={`change-${brainSession}`} exercise="money-math-pro" playerKey={playerKey} go={go} difficulty={player.difficulty}>
                 {(round) => <MakeChange playerKey={playerKey} go={go} round={round} difficulty={player.difficulty} />}
               </PaidRound>
             )}
             {view === "play-crossword" && (
-              <CrosswordGame key="crossword" playerKey={playerKey} go={go} />
+              <CrosswordGame key={`crossword-${brainSession}`} playerKey={playerKey} go={go} />
             )}
             {view === "play-math-pro-plus" && (
               <CoinCountDrill
-                key="math-pro-plus"
+                key={`math-pro-plus-${brainSession}`}
                 mode="pro"
                 rounds={12}
                 title="Coin Counter Pro+"
@@ -3864,7 +4679,7 @@ export function App() {
             )}
             {view === "play-matching-pro" && (
               <MemoryMatch
-                key="matching-pro"
+                key={`matching-pro-${brainSession}`}
                 pairs={12}
                 exercise="memory-plus"
                 words={MATCH_WORDS_PRO}
@@ -3875,7 +4690,7 @@ export function App() {
             )}
             {view === "play-timed-challenge" && (
               <TimedChallengeGame
-                key="timed-challenge"
+                key={`timed-challenge-${brainSession}`}
                 playerKey={playerKey}
                 go={go}
                 difficulty={player.difficulty}
@@ -3905,6 +4720,27 @@ export function App() {
           here, once, above every view — opened by the Words to Know
           buttons and by tappable glossary terms anywhere in the game. */}
       <GlossaryHost />
+
+      {/* Vonya's Book Wisdom: the tip pop-up after a finished Brain
+          Gym game lives here, once, above every view. */}
+      <WisdomHost playerKey={playerKey} />
+
+      {/* Brain Gym repeat-play sponsor card: owed after a player's
+          4th finished play of the same Brain Gym game; renders under
+          the wisdom pop-up when both are owed. */}
+      <BrainSponsorHost />
+
+      {/* Friends invite gift card: shown when this visit arrived on
+          an invite link (or a code was typed into the Friends area)
+          and the game has loaded — after the cover, above every view,
+          under the wisdom pop-up. */}
+      {!splashOpen && inviteCode && player && (
+        <InviteGiftHost
+          playerKey={playerKey}
+          code={inviteCode}
+          onClose={clearInviteCode}
+        />
+      )}
 
       {!inGame && (
       <footer className="border-t border-[var(--border)] pb-safe">
@@ -23422,16 +24258,41 @@ function CarLotCruise({
 // play; pro-pack rounds cost a few coins to enter and pay more.
 // ---------------------------------------------------------------------------
 
+// The one-line "how sharp is your brain" verdict on a Brain Gym
+// results screen — three plain-word tiers picked by how the round
+// went. Shared wording so every game cheers the same way.
+function sharpLine(tier: "sharp" | "mid" | "low"): string {
+  if (tier === "sharp") return "Your brain is sharp! 🧠";
+  if (tier === "mid") return "Getting sharper — keep going.";
+  return "Good workout — practice makes it sharper.";
+}
+
+// Accuracy tiers for the score-based drills (correct out of total).
+function sharpTierForScore(correct: number, total: number): "sharp" | "mid" | "low" {
+  if (total <= 0) return "low";
+  const ratio = correct / total;
+  if (ratio >= 0.85) return "sharp";
+  if (ratio >= 0.5) return "mid";
+  return "low";
+}
+
 function ResultBanner({
   message,
   award,
   onDone,
   doneLabel,
+  sharp,
+  stepUp,
 }: {
   message: string;
   award: number | null;
   onDone: () => void;
   doneLabel: string;
+  // Optional one-line performance verdict ("Your brain is sharp!").
+  sharp?: string | null;
+  // Optional FREE Step Up (Money Match): replay one difficulty rung
+  // harder. Pure client replay — no coins, no pack, nothing to buy.
+  stepUp?: { label: string; onStepUp: () => void } | null;
 }) {
   return (
     <div
@@ -23442,18 +24303,46 @@ function ResultBanner({
         <MarqueeLights count={10} />
       </div>
       <p className="font-display text-xl font-black">{message}</p>
+      {sharp && (
+        <p className="mt-2 font-display text-lg font-black text-[#7be3a8]">{sharp}</p>
+      )}
       {award != null && (
         <p className="mt-1.5 flex items-center justify-center gap-1.5 font-bold text-[var(--accent)]">
           <CoinGlyph /> +{award} coins added to your wallet
         </p>
       )}
-      <button
-        type="button"
-        onClick={onDone}
-        className="mt-4 rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
-      >
-        {doneLabel}
-      </button>
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            window.dispatchEvent(new CustomEvent("ds-play-again"))
+          }
+          className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+        >
+          ↻ Play Again
+        </button>
+        {stepUp && (
+          <button
+            type="button"
+            onClick={stepUp.onStepUp}
+            className="rounded-full border-2 border-[#7be3a8] bg-[#7be3a8]/10 px-6 py-3 font-display font-bold text-[#7be3a8]"
+          >
+            Step Up ⬆ · {stepUp.label}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onDone}
+          className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+        >
+          {doneLabel}
+        </button>
+      </div>
+      {stepUp && (
+        <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+          Step Up is free — same game, one level harder.
+        </p>
+      )}
     </div>
   );
 }
@@ -23470,8 +24359,16 @@ function useExerciseRecorder(playerKey: string) {
       total?: number;
       completed: boolean;
     }) => await api.recordExerciseResult({ playerKey, ...args }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+      // A finished game also carries its Book Wisdom tip (issued by
+      // the server with the result) — raise the pop-up for it.
+      if (data.wisdom) requestBookWisdom(data.wisdom);
+      // The 4th finished play of the same game also raises the VJP
+      // sponsor card (the server counted the play and reset the
+      // counter). It renders UNDER the wisdom pop-up, so the player
+      // meets the tip first, then the sponsor card.
+      if (data.sponsorDue) requestBrainSponsor();
     },
   });
 }
@@ -24302,6 +25199,7 @@ function MemoryMatch({
   words,
   title,
   onComplete,
+  stepUp,
 }: {
   pairs: number;
   exercise: "memory-match" | "memory-plus";
@@ -24315,6 +25213,9 @@ function MemoryMatch({
   words?: { word: string; icon: string }[];
   title?: string;
   onComplete?: () => void;
+  // Free Money Match only: the Step Up offer for the results screen
+  // (replay one difficulty rung harder, free). Null at the top rung.
+  stepUp?: { label: string; onStepUp: () => void } | null;
 }) {
   const recorder = useExerciseRecorder(playerKey);
   const onCompleteRef = useRef(onComplete);
@@ -24531,6 +25432,14 @@ function MemoryMatch({
           award={award}
           onDone={() => go("brain")}
           doneLabel="Back to Brain Gym"
+          sharp={sharpLine(
+            moves <= (pairs > 8 ? 18 : 12)
+              ? "sharp"
+              : moves <= Math.ceil((pairs > 8 ? 18 : 12) * 1.5)
+                ? "mid"
+                : "low",
+          )}
+          stepUp={stepUp ?? null}
         />
       )}
     </div>
@@ -24770,6 +25679,7 @@ function SequenceRecall({
           award={award}
           onDone={() => go("brain")}
           doneLabel="Back to Brain Gym"
+          sharp={sharpLine(mistakes === 0 ? "sharp" : mistakes <= 2 ? "mid" : "low")}
         />
       )}
     </div>
@@ -25151,6 +26061,7 @@ function CoinCountDrill({
           award={award}
           onDone={() => go("brain")}
           doneLabel="Back to Brain Gym"
+          sharp={sharpLine(sharpTierForScore(correct, TOTAL_ROUNDS))}
         />
       )}
     </div>
@@ -25539,6 +26450,7 @@ function CountTheCashDrill({
           award={award}
           onDone={() => go("brain")}
           doneLabel="Back to Brain Gym"
+          sharp={sharpLine(sharpTierForScore(correct, TOTAL_ROUNDS))}
         />
       )}
     </div>
@@ -25761,6 +26673,7 @@ function MakeChange({
           award={award}
           onDone={() => go("brain")}
           doneLabel="Back to Brain Gym"
+          sharp={sharpLine(sharpTierForScore(correct, TOTAL_ROUNDS))}
         />
       )}
     </div>
@@ -26261,6 +27174,41 @@ function ShopView({
         ) : (
           <p className="mt-3 w-full rounded-full bg-[var(--surface-2)] px-4 py-3 text-center text-sm font-semibold text-[var(--dim)]">
             Pay It Forward is opening soon
+          </p>
+        )}
+      </section>
+
+      <section className="rounded-[var(--radius)] border-2 border-[var(--accent)] bg-[var(--accent)]/10 p-4">
+        <p className="font-display text-lg font-bold">🧠 Brain Boost</p>
+        <p className="mt-1 text-sm leading-relaxed text-[var(--text)]">
+          Made for Brain Gym players. This pack adds{" "}
+          <strong>50 bonus coins</strong> on top —{" "}
+          <strong>
+            {((shop.coinPacks.find((p) => p.key === "pack100")?.coins ?? 100) + 50).toLocaleString()}{" "}
+            coins
+          </strong>{" "}
+          in all.
+        </p>
+        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+          Bonus coins are the fast way to unlock the Brain Gym Pro+ packs.
+        </p>
+        <p className="mt-2 text-sm font-bold text-[var(--text)]">
+          🔞 Coin pack purchases are for adults 18 or older only.
+        </p>
+        {shop.brainBoostUrl ? (
+          <a
+            href={`${shop.brainBoostUrl}${shop.brainBoostUrl.includes("?") ? "&" : "?"}client_reference_id=${encodeURIComponent(`${playerKey}:bb`)}`}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Brain Boost Pack — buy on Stripe for $${(shop.coinPacks.find((p) => p.key === "pack100")?.price ?? 1.99).toFixed(2)} and get the pack's coins plus 50 bonus coins`}
+            className="mt-3 flex w-full items-center justify-center rounded-full bg-[var(--accent)] px-5 py-3 font-display font-bold text-[var(--accent-ink)]"
+          >
+            🧠 Brain Boost Pack · $
+            {(shop.coinPacks.find((p) => p.key === "pack100")?.price ?? 1.99).toFixed(2)}
+          </a>
+        ) : (
+          <p className="mt-3 w-full rounded-full bg-[var(--surface-2)] px-4 py-3 text-center text-sm font-semibold text-[var(--dim)]">
+            Brain Boost is opening soon
           </p>
         )}
       </section>
@@ -31912,6 +32860,11 @@ const SETTING_LABELS: Record<string, { label: string; hint: string; kind: "url" 
     hint: "The Coin Shop's Pay It Forward section buys through this link, so workshop funding stays separate. For now it uses the 550-coin pack link — create a dedicated Pay It Forward product in Stripe and paste its link here whenever you're ready.",
     kind: "url",
   },
+  brain_boost_link: {
+    label: "Stripe payment link — Brain Boost Pack",
+    hint: "The Coin Shop's Brain Boost section buys through this link; every purchase through it credits the pack's coins plus 50 bonus coins. For now it uses the 100-coin pack link — create a dedicated Brain Boost product in Stripe and paste its link here whenever you're ready.",
+    kind: "url",
+  },
 };
 
 const SETTING_ORDER = [
@@ -31919,6 +32872,7 @@ const SETTING_ORDER = [
   "stripe_pack550",
   "stripe_pack1200",
   "pay_it_forward_link",
+  "brain_boost_link",
   "price_pack100",
   "price_pack550",
   "price_pack1200",

@@ -33,6 +33,13 @@ export const players = sqliteTable("players", {
   // built-in ZIP-to-street table on the client, with a friendly
   // fallback). Null = no ZIP set; the roadmap looks as it always has.
   zipCode: text("zip_code"),
+  // Friends (Dec 10, 2026): the player's personal invite code —
+  // minted lazily by getFriendsState, unique across players, and
+  // the identity their invite link carries (?invite=<code>). Null
+  // until they first open the Friends area. createdViaInvite is 1
+  // when this profile joined by accepting a friend's invite gift.
+  inviteCode: text("invite_code"),
+  createdViaInvite: integer("created_via_invite").notNull().default(0),
   // The player's selected career key from the Level 4 (Bill Buster)
   // cover picker (e.g. "teacher"). Each selectable career carries its
   // own paycheck, and the chosen career sets the run's starting
@@ -96,6 +103,22 @@ export const players = sqliteTable("players", {
   unlockSeenLevel6: integer("unlock_seen_level6").notNull().default(0),
   unlockSeenLevel7: integer("unlock_seen_level7").notNull().default(0),
   unlockSeenLevel8: integer("unlock_seen_level8").notNull().default(0),
+  // Vonya's Book Wisdom — the short book tip pop-up after a finished
+  // Brain Gym game. wisdomIndex is the rotation cursor (the NEXT tip
+  // to show, taken mod the tip count); wisdomPending is the tip index
+  // a finished game has issued and is waiting on its "Got it" claim
+  // (null = nothing owed, so reopening screens can never re-issue or
+  // re-pay); wisdomShown counts pop-ups issued — every 5th carries
+  // the one-line Brain Boost shop pointer.
+  wisdomIndex: integer("wisdom_index").notNull().default(0),
+  wisdomPending: integer("wisdom_pending"),
+  wisdomShown: integer("wisdom_shown").notNull().default(0),
+  // Brain Gym repeat-play sponsor card — finished-play counts per
+  // exercise as a JSON map ({ "memory-match": 2, ... }). When one
+  // game's count reaches 4, recordExerciseResult reports the sponsor
+  // card as due and resets that game's count to 0, so the card shows
+  // exactly once per 4 finished plays of the same game.
+  brainPlayCounts: text("brain_play_counts").notNull().default("{}"),
   memoryBestMoves: integer("memory_best_moves"),
   coinDrillBest: integer("coin_drill_best").notNull().default(0),
   // The Vault — savings balance separate from the spendable wallet.
@@ -422,6 +445,63 @@ export const playerPowerups = sqliteTable("player_powerups", {
     .notNull()
     .$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Friend coin gifts (Dec 10, 2026) — one row per gift a player
+// sends from the Friends area. Sending deducts the coins from the
+// sender's Vault at send time; the row then sits "pending" against
+// the sender's personal invite code until a BRAND-NEW player opens
+// the invite link and accepts — at which point every pending row
+// for that sender flips to "accepted" with the friend's key, the
+// summed coins land in the friend's wallet, and the sender earns
+// the one-time +25 acceptance bonus. A gift still unaccepted
+// after 30 days flips to "expired" instead: the held coins
+// return to the sender's Vault (with a history entry) and the
+// gift can never be accepted afterward. Expiry is checked lazily
+// wherever pending gifts are read or sent — no background job.
+// (The status column is plain text in SQLite, so the new enum
+// value needs no migration.)
+export const friendGifts = sqliteTable("friend_gifts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  senderKey: text("sender_key").notNull(),
+  giftCoins: integer("gift_coins").notNull(),
+  status: text("status", { enum: ["pending", "accepted", "expired"] })
+    .notNull()
+    .default("pending"),
+  friendKey: text("friend_key"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  acceptedAt: integer("accepted_at", { mode: "timestamp_ms" }),
+});
+
+// Friendships — one row per linked pair, created when an invite
+// gift is accepted. player_a / player_b are stored in canonical
+// (sorted) order so the pair is unique either way around; the
+// unique index is what makes a second link between the same two
+// players a no-op. Friends are the only players who can send each
+// other preset cheers.
+export const friendships = sqliteTable("friendships", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  playerA: text("player_a").notNull(),
+  playerB: text("player_b").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Friend cheers — preset-only encouragement between linked friends.
+// cheer_key is one of the server's fixed catalog keys (the request
+// schema accepts nothing else), so no free text can ever be stored
+// or shown: the words a friend sees always come from the catalog.
+export const friendCheers = sqliteTable("friend_cheers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  fromKey: text("from_key").notNull(),
+  toKey: text("to_key").notNull(),
+  cheerKey: text("cheer_key").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });

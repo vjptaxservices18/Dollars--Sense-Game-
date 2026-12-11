@@ -7,7 +7,7 @@
 // beyond the game's real reward schedule.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import * as schema from "./schema";
 
 // ---- Shared catalog -------------------------------------------------------
@@ -97,6 +97,86 @@ export const BRAIN_GYM_PACKS = [
     cost: 250,
   },
 ] as const;
+
+// ---- Vonya's Book Wisdom (Dec 10, 2026) ------------------------------------
+// One short tip from "Dollars & Sense" pops up after every finished
+// Brain Gym game; tapping "Got it" pays +2 wallet coins (claimWisdom-
+// Bonus). The owner asked for SHORT and SIMPLE — plain words, one
+// idea, roughly 15 words or fewer each. Tips rotate in order off the
+// player's saved cursor, so nobody sees the same one twice in a row.
+export const BOOK_WISDOM_TIPS = [
+  "Tell your money where to go, or it will leave on its own.",
+  "Save a little from every paycheck, even five dollars.",
+  "A budget is not a punishment. It is a plan.",
+  "Needs first. Wants second. That order protects you.",
+  "An emergency fund turns a crisis into a small problem.",
+  "Start saving today. Small steps beat big someday plans.",
+  "Pay yourself first, before you pay anyone else.",
+  "Credit is borrowed money. It always wants to be repaid.",
+  "Pay more than the minimum, or interest eats your money.",
+  "A late fee is paying extra for the same thing.",
+  "Check your credit report. Mistakes cost you money.",
+  "Keep old credit cards open. Age helps your score.",
+  "File your taxes on time, even if money is tight.",
+  "Keep your tax papers together all year. Future you says thanks.",
+  "Money you do not touch can grow while you sleep.",
+  "Investing is planting seeds. Time helps them grow.",
+  "Do not spend tomorrow's money today.",
+  "If a deal rushes you, slow down. Real help answers questions.",
+  "Know your true cost, not just the monthly payment.",
+  "Write your money goal down. Goals on paper get done.",
+  "A legacy is built one honest money talk at a time.",
+] as const;
+
+// The Brain Boost shelf's bonus: every purchase through that section
+// credits the base pack's coins PLUS this many bonus coins.
+export const BRAIN_BOOST_BONUS_COINS = 50;
+
+// ---- Friends (Dec 10, 2026) -----------------------------------------------
+// Invite a friend, gift them coins, earn on acceptance — plus preset
+// cheers between linked friends (the safe stand-in for live chat:
+// the request schema takes a catalog key only, never free text).
+
+// The gift sizes a player can send from the Friends area, paid out
+// of their VAULT balance and held as pending until accepted.
+export const FRIEND_GIFT_AMOUNTS = [25, 50, 100] as const;
+
+// What the SENDER earns the moment a new friend accepts their gift:
+// +25 wallet coins, paid once per invited friend, only on
+// acceptance — never on sending.
+export const FRIEND_ACCEPT_BONUS = 25;
+
+// How long a sent gift waits for a friend to accept it. A gift
+// still unaccepted after 30 days expires and the held coins
+// return to the sender's Vault (owner's decision, Dec 10, 2026).
+export const FRIEND_GIFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+// The preset cheers. Short, in the owner's voice; the client renders
+// exactly these strings and the send action accepts only these keys.
+export const CHEERS = [
+  { key: "you-got-this", text: "You got this! 💪" },
+  { key: "great-job", text: "Great job! 🎉" },
+  { key: "save-together", text: "Let's save together! 💰" },
+  { key: "proud-of-you", text: "Proud of you! 💚" },
+  { key: "keep-going", text: "Keep going — your future self says thanks! 🌟" },
+  { key: "money-star", text: "You're a money star! ⭐" },
+] as const;
+
+export type CheerKey = (typeof CHEERS)[number]["key"];
+
+export const CHEER_KEYS = CHEERS.map((c) => c.key) as unknown as [
+  CheerKey,
+  ...CheerKey[],
+];
+
+export function cheerText(key: string): string {
+  return CHEERS.find((c) => c.key === key)?.text ?? "💛";
+}
+
+// Simple anti-spam sanity for cheers: at most this many sent by one
+// player in a rolling hour. Generous for real friends, a hard stop
+// for a runaway loop.
+export const CHEER_HOURLY_CAP = 30;
 
 export type BrainGymPackKey = (typeof BRAIN_GYM_PACKS)[number]["key"];
 
@@ -223,6 +303,15 @@ const SETTING_DEFAULTS: Record<string, string> = {
   // same webhook path as any pack purchase. She can paste a
   // dedicated link in Owner settings any time.
   pay_it_forward_link: "https://buy.stripe.com/8x23cx0Q79Z9dvZ2X29EI02",
+  // Brain Boost: the Coin Shop's Brain Gym shelf buys through its
+  // own Stripe link, and the webhook adds +50 bonus coins to any
+  // pack bought through it (the client marks the checkout with a
+  // ":bb" suffix on the client_reference_id). PLACEHOLDER DEFAULT:
+  // until Vonya creates a dedicated Brain Boost product in Stripe,
+  // this points at the existing 100-coin pack link — a purchase
+  // credits 100 + 50 bonus = 150 coins. She can paste a dedicated
+  // link in Owner settings any time.
+  brain_boost_link: "https://buy.stripe.com/28EbJ36ar3AL9fJ55a9EI01",
 };
 
 // ---- Helpers --------------------------------------------------------------
@@ -567,6 +656,313 @@ async function getPowerups(db: Db, playerKey: string) {
   }));
 }
 
+// ---- Friends helpers --------------------------------------------------------
+
+// A short, friendly invite code from the same no-look-alike alphabet
+// as the VJP reward codes (no 0/O, 1/I/L): "DS-" plus 8 characters.
+// It is the identity a player's personal invite link carries.
+function newInviteCode(): string {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let body = "";
+  for (const b of bytes) body += alphabet[b % alphabet.length] ?? "A";
+  return `DS-${body.slice(0, 4)}-${body.slice(4)}`;
+}
+
+// The player's personal invite code, minted on first need and then
+// stable for life. The unique index is the backstop: if a random
+// code ever collides, mint another.
+async function getOrMintInviteCode(db: Db, playerKey: string): Promise<string> {
+  const player = await getOrCreatePlayer(db, playerKey);
+  if (player.inviteCode) return player.inviteCode;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const code = newInviteCode();
+    try {
+      const updated = await db
+        .update(schema.players)
+        .set({ inviteCode: code, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.players.playerKey, playerKey),
+            sql`${schema.players.inviteCode} IS NULL`,
+          ),
+        )
+        .returning({ inviteCode: schema.players.inviteCode });
+      if (updated[0]?.inviteCode) return updated[0].inviteCode;
+      const fresh = await getOrCreatePlayer(db, playerKey);
+      if (fresh.inviteCode) return fresh.inviteCode;
+    } catch {
+      // Unique-index collision with another player's code — retry
+      // with a fresh random code.
+    }
+  }
+  throw new Error("Could not mint an invite code — please try again.");
+}
+
+// Who sent the invite this code belongs to (null when the code is
+// unknown — a mistyped or stale link).
+async function getPlayerByInviteCode(db: Db, code: string) {
+  const rows = await db
+    .select()
+    .from(schema.players)
+    .where(eq(schema.players.inviteCode, code))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+// The sender's gifts still waiting for a friend to accept them.
+async function getPendingGifts(db: Db, senderKey: string) {
+  return db
+    .select()
+    .from(schema.friendGifts)
+    .where(
+      and(
+        eq(schema.friendGifts.senderKey, senderKey),
+        eq(schema.friendGifts.status, "pending"),
+      ),
+    )
+    .orderBy(desc(schema.friendGifts.id));
+}
+
+// Expires a sender's gifts that have waited the full 30 days
+// unaccepted and refunds the held coins to the sender's Vault,
+// with a history entry the sender can see. Runs lazily wherever
+// pending gifts matter — the sender's Friends state, invite
+// preview/claim, and sending a new gift — so no background job is
+// needed. The refund rides on one atomic conditional flip
+// (pending → expired) whose RETURNING rows are the only gifts
+// paid back, so repeat or racing calls can never refund the same
+// gift twice; an expired gift can never be accepted afterward
+// because the claim flip only matches "pending" rows. Returns the
+// coins this call refunded (0 when nothing was stale).
+async function expireStaleFriendGifts(
+  db: Db,
+  senderKey: string,
+): Promise<number> {
+  const cutoff = new Date(Date.now() - FRIEND_GIFT_TTL_MS);
+  const flipped = await db
+    .update(schema.friendGifts)
+    .set({ status: "expired" })
+    .where(
+      and(
+        eq(schema.friendGifts.senderKey, senderKey),
+        eq(schema.friendGifts.status, "pending"),
+        lt(schema.friendGifts.createdAt, cutoff),
+      ),
+    )
+    .returning({ giftCoins: schema.friendGifts.giftCoins });
+  const refunded = flipped.reduce((sum, g) => sum + g.giftCoins, 0);
+  if (refunded <= 0) return 0;
+  await db
+    .update(schema.players)
+    .set({
+      vaultCoins: sql`${schema.players.vaultCoins} + ${refunded}`,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.players.playerKey, senderKey));
+  await logVaultTransaction(
+    db,
+    senderKey,
+    "↩️ Gift came back (not accepted in 30 days)",
+    refunded,
+  );
+  return refunded;
+}
+
+// Canonical (sorted) order for a friendship pair, so a pair is the
+// same row whichever side created it.
+function friendPair(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
+}
+
+async function getFriendship(db: Db, a: string, b: string) {
+  const [pa, pb] = friendPair(a, b);
+  const rows = await db
+    .select()
+    .from(schema.friendships)
+    .where(
+      and(
+        eq(schema.friendships.playerA, pa),
+        eq(schema.friendships.playerB, pb),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+// The player's linked friends: the other side of each friendship
+// row, with their display name and the day they linked up.
+async function getFriendsList(db: Db, playerKey: string) {
+  const rows = await db
+    .select()
+    .from(schema.friendships)
+    .where(
+      sql`${schema.friendships.playerA} = ${playerKey} OR ${schema.friendships.playerB} = ${playerKey}`,
+    )
+    .orderBy(desc(schema.friendships.id));
+  const friends: { playerKey: string; displayName: string; since: string }[] = [];
+  for (const r of rows) {
+    const otherKey = r.playerA === playerKey ? r.playerB : r.playerA;
+    const other = await getOrCreatePlayer(db, otherKey);
+    friends.push({
+      playerKey: otherKey,
+      displayName: other.displayName,
+      since: r.createdAt.toISOString(),
+    });
+  }
+  return friends;
+}
+
+// Cheers this player has received, newest first, with the sender's
+// display name and the catalog text (never anything the sender
+// typed — cheers are preset-only by construction).
+async function getCheersReceived(db: Db, playerKey: string, limit = 30) {
+  const rows = await db
+    .select()
+    .from(schema.friendCheers)
+    .where(eq(schema.friendCheers.toKey, playerKey))
+    .orderBy(desc(schema.friendCheers.id))
+    .limit(limit);
+  const cheers: {
+    id: number;
+    fromName: string;
+    cheerKey: string;
+    text: string;
+    createdAt: string;
+  }[] = [];
+  for (const r of rows) {
+    const sender = await getOrCreatePlayer(db, r.fromKey);
+    cheers.push({
+      id: r.id,
+      fromName: sender.displayName,
+      cheerKey: r.cheerKey,
+      text: cheerText(r.cheerKey),
+      createdAt: r.createdAt.toISOString(),
+    });
+  }
+  return cheers;
+}
+
+// "Brand-new player" — the gate a gift acceptance hangs on. A
+// profile counts as new only when ALL of these hold:
+//   • it was created within the last 24 hours (the invite flow
+//     happens in one sitting; a profile minted by this very visit
+//     qualifies, an old returning profile never does), AND
+//   • it has made no progress at all — no coins, no Vault savings,
+//     no level wins or best scores, no purchases, no unlocks,
+//     accessories or power-ups, no daily-streak claim, AND
+//   • it has never accepted an invite gift before, and is not
+//     already linked to anyone as a friend.
+// Anything else is an existing player: opening the link is friendly,
+// but no gift and no bonus can ever pay out to or through them.
+const NEW_PLAYER_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+async function isBrandNewPlayer(
+  db: Db,
+  player: typeof schema.players.$inferSelect,
+): Promise<boolean> {
+  if (Date.now() - player.createdAt.getTime() > NEW_PLAYER_WINDOW_MS) return false;
+  if (player.coins !== 0 || player.vaultCoins !== 0) return false;
+  if (player.hasPurchased !== 0) return false;
+  if (player.coinDrillBest !== 0 || player.memoryBestMoves != null) return false;
+  if (player.dailyLastClaim != null) return false;
+  const winsAndBests = [
+    player.level1Wins, player.level2Wins, player.level3Wins, player.level4Wins,
+    player.level5Wins, player.level6Wins, player.level7Wins, player.level8Wins,
+    player.level1Best, player.level2Best, player.level3Best, player.level4Best,
+    player.level5Best, player.level6Best, player.level7Best, player.level8Best,
+  ];
+  if (winsAndBests.some((n) => n !== 0)) return false;
+  const unlockRows = await db
+    .select()
+    .from(schema.unlocks)
+    .where(eq(schema.unlocks.playerKey, player.playerKey))
+    .limit(1);
+  if (unlockRows.length > 0) return false;
+  const accessoryRows = await db
+    .select()
+    .from(schema.playerAccessories)
+    .where(eq(schema.playerAccessories.playerKey, player.playerKey))
+    .limit(1);
+  if (accessoryRows.length > 0) return false;
+  const powerupRows = await db
+    .select()
+    .from(schema.playerPowerups)
+    .where(
+      and(
+        eq(schema.playerPowerups.playerKey, player.playerKey),
+        gte(schema.playerPowerups.quantity, 1),
+      ),
+    )
+    .limit(1);
+  if (powerupRows.length > 0) return false;
+  const acceptedRows = await db
+    .select()
+    .from(schema.friendGifts)
+    .where(
+      and(
+        eq(schema.friendGifts.friendKey, player.playerKey),
+        eq(schema.friendGifts.status, "accepted"),
+      ),
+    )
+    .limit(1);
+  if (acceptedRows.length > 0) return false;
+  const friendshipRows = await db
+    .select()
+    .from(schema.friendships)
+    .where(
+      sql`${schema.friendships.playerA} = ${player.playerKey} OR ${schema.friendships.playerB} = ${player.playerKey}`,
+    )
+    .limit(1);
+  if (friendshipRows.length > 0) return false;
+  return true;
+}
+
+// The shared invite resolution behind previewInvite and
+// claimInvite: given the viewer and a code, what is this link to
+// them? Keeping it in one place means the accept card the friend
+// sees can never promise something the claim would refuse.
+type InviteState =
+  | "available"
+  | "own"
+  | "friends"
+  | "already-playing"
+  | "no-gift"
+  | "not-found";
+
+async function resolveInvite(
+  db: Db,
+  viewerKey: string,
+  code: string,
+): Promise<{
+  state: InviteState;
+  sender: typeof schema.players.$inferSelect | null;
+  giftCoins: number;
+}> {
+  const sender = await getPlayerByInviteCode(db, code);
+  if (!sender) return { state: "not-found", sender: null, giftCoins: 0 };
+  if (sender.playerKey === viewerKey) {
+    return { state: "own", sender, giftCoins: 0 };
+  }
+  if (await getFriendship(db, viewerKey, sender.playerKey)) {
+    return { state: "friends", sender, giftCoins: 0 };
+  }
+  // A gift that waited 30 days has already gone back to the
+  // sender's Vault — expire before counting what is waiting, so
+  // an all-expired link resolves to "no-gift" and a claim on it
+  // pays nothing.
+  await expireStaleFriendGifts(db, sender.playerKey);
+  const pending = await getPendingGifts(db, sender.playerKey);
+  const giftCoins = pending.reduce((sum, g) => sum + g.giftCoins, 0);
+  if (giftCoins <= 0) return { state: "no-gift", sender, giftCoins: 0 };
+  const viewer = await getOrCreatePlayer(db, viewerKey);
+  if (!(await isBrandNewPlayer(db, viewer))) {
+    return { state: "already-playing", sender, giftCoins };
+  }
+  return { state: "available", sender, giftCoins };
+}
+
 function shopFromSettings(have: Map<string, string>) {
   const num = (k: string, fallback: number) => {
     const v = Number(have.get(k));
@@ -611,6 +1007,9 @@ function shopFromSettings(have: Map<string, string>) {
     // Pay It Forward's own Stripe link (owner-editable). Seeded with
     // the 550-coin pack link as a placeholder — see SETTING_DEFAULTS.
     payItForwardUrl: have.get("pay_it_forward_link") ?? "",
+    // Brain Boost's own Stripe link (owner-editable). Seeded with
+    // the 100-coin pack link as a placeholder — see SETTING_DEFAULTS.
+    brainBoostUrl: have.get("brain_boost_link") ?? "",
   };
 }
 
@@ -738,6 +1137,10 @@ const playerShape = z.object({
   // with the quantity currently held (bought in the Coin Shop, spent
   // by arming them for a level run or on a Second Chance).
   powerups: z.array(z.object({ key: z.string(), quantity: z.number() })),
+  // How many friends this player is linked with (accepted invite
+  // gifts). The full Friends area (invite code, pending gifts,
+  // cheers) loads separately through getFriendsState.
+  friendsCount: z.number(),
 });
 
 const shopShape = z.object({
@@ -789,6 +1192,9 @@ const shopShape = z.object({
   // The Pay It Forward section's own Stripe payment link
   // (owner-editable; placeholder-defaulted to the 550-coin pack link).
   payItForwardUrl: z.string(),
+  // The Brain Boost section's own Stripe payment link
+  // (owner-editable; placeholder-defaulted to the 100-coin pack link).
+  brainBoostUrl: z.string(),
 });
 
 const notifySignupResponse = z.object({ email: z.string() });
@@ -822,6 +1228,7 @@ export const Actions = {
       const vaultHouses = await getVaultHouses(db, args.playerKey);
       const vjpReward = await getVjpReward(db, args.playerKey);
       const powerups = await getPowerups(db, args.playerKey);
+      const friendsCount = (await getFriendsList(db, args.playerKey)).length;
       const notifySignup = await getNotifySignup(db, args.playerKey);
       const daily = dailyInfoFor(player);
       // Gold Star Shades perk (while equipped): +5 coins on every
@@ -901,6 +1308,7 @@ export const Actions = {
           vjpRewardDiscount: rewardDiscountFor(player.topPackKey),
           vjpReward,
           powerups,
+          friendsCount,
         },
         shop: shopFromSettings(have),
       };
@@ -3082,6 +3490,22 @@ export const Actions = {
       balance: z.number(),
       memoryBestMoves: z.number().nullable(),
       coinDrillBest: z.number(),
+      // Vonya's Book Wisdom: the tip pop-up owed for this finished
+      // game (null when the recording wasn't a finished game). The
+      // client shows it; its "Got it" tap calls claimWisdomBonus,
+      // which pays the +2 exactly once for this tip index.
+      wisdom: z
+        .object({
+          tipIndex: z.number(),
+          text: z.string(),
+          shopLine: z.boolean(),
+        })
+        .nullable(),
+      // Repeat-play sponsor card: true when this finished game was
+      // the player's 4th finished play of the SAME exercise — the
+      // client shows the VJP sponsor card once, and the server has
+      // already reset that game's counter to 0.
+      sponsorDue: z.boolean(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -3160,13 +3584,128 @@ export const Actions = {
         });
       const row = updated[0];
       if (!row) throw new Error("recordExerciseResult: update returned no rows");
+
+      // Vonya's Book Wisdom: a FINISHED Brain Gym game owes the
+      // player one tip pop-up. Issue the next tip in rotation and
+      // park it as pending — the +2 is paid only by claimWisdomBonus
+      // against that pending index, so the pop-up can never be
+      // farmed by reopening screens. If an earlier tip is still
+      // pending (its pop-up was never claimed), re-issue that same
+      // tip instead of stacking a second debt.
+      let wisdom: { tipIndex: number; text: string; shopLine: boolean } | null =
+        null;
+      if (args.completed) {
+        if (player.wisdomPending == null) {
+          const tipIndex = player.wisdomIndex % BOOK_WISDOM_TIPS.length;
+          const shown = player.wisdomShown + 1;
+          await db
+            .update(schema.players)
+            .set({
+              wisdomPending: tipIndex,
+              wisdomShown: shown,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.players.playerKey, args.playerKey));
+          wisdom = {
+            tipIndex,
+            text: BOOK_WISDOM_TIPS[tipIndex] ?? BOOK_WISDOM_TIPS[0],
+            // Every 5th pop-up also points at the Brain Boost shelf.
+            shopLine: shown % 5 === 0,
+          };
+        } else {
+          const tipIndex = player.wisdomPending % BOOK_WISDOM_TIPS.length;
+          wisdom = {
+            tipIndex,
+            text: BOOK_WISDOM_TIPS[tipIndex] ?? BOOK_WISDOM_TIPS[0],
+            shopLine: player.wisdomShown % 5 === 0 && player.wisdomShown > 0,
+          };
+        }
+      }
+
+      // Repeat-play sponsor card: count finished plays per exercise
+      // (persisted as a JSON map on the player). The 4th finished
+      // play of the same game makes the sponsor card due and resets
+      // that game's counter, so it shows once per 4 plays — never on
+      // a schedule the player can farm by reopening screens, since
+      // only a completed recording moves the count.
+      let sponsorDue = false;
+      if (args.completed) {
+        let counts: Record<string, number> = {};
+        try {
+          const parsed: unknown = JSON.parse(player.brainPlayCounts || "{}");
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            counts = parsed as Record<string, number>;
+          }
+        } catch {
+          counts = {};
+        }
+        const next = (counts[args.exercise] ?? 0) + 1;
+        if (next >= 4) {
+          sponsorDue = true;
+          counts[args.exercise] = 0;
+        } else {
+          counts[args.exercise] = next;
+        }
+        await db
+          .update(schema.players)
+          .set({
+            brainPlayCounts: JSON.stringify(counts),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.players.playerKey, args.playerKey));
+      }
       ctx.invalidateQueries();
       return {
         coinsAwarded: awarded,
         balance: row.coins,
         memoryBestMoves: row.memoryBestMoves,
         coinDrillBest: row.coinDrillBest,
+        wisdom,
+        sponsorDue,
       };
+    },
+  }),
+
+  claimWisdomBonus: defineAction({
+    description:
+      "Pays the +2 coin Book Wisdom bonus when the player taps \"Got it\" on the tip pop-up after a finished Brain Gym game. The credit lands only against the tip index the server has parked as pending for that player (issued by recordExerciseResult), and the same atomic update clears the pending flag and advances the rotation — so each finished game pays its +2 exactly once, and no screen-reopening can mint another.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      tipIndex: z.number().int().min(0).max(10000),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      awarded: z.number(),
+      balance: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      // Atomic claim: the UPDATE lands only while this exact tip is
+      // still pending for this player. A double-tap, a stale pop-up,
+      // or a replayed request matches no row and pays nothing.
+      const claimed = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + 2`,
+          wisdomPending: null,
+          wisdomIndex: args.tipIndex + 1,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            eq(schema.players.wisdomPending, args.tipIndex),
+          ),
+        )
+        .returning({ coins: schema.players.coins });
+      const row = claimed[0];
+      if (!row) {
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        return { ok: false, awarded: 0, balance: fresh.coins };
+      }
+      ctx.invalidateQueries();
+      return { ok: true, awarded: 2, balance: row.coins };
     },
   }),
 
@@ -3880,6 +4419,54 @@ export const Actions = {
     },
   }),
 
+  creditBrainBoostPack: defineAction({
+    description:
+      "Credits a coin pack bought through the Coin Shop's Brain Boost section: the base pack's coins PLUS a flat +50 Brain Boost bonus coins, in one credit. Run by the Stripe webhook when the checkout carries the Brain Boost marker (there is no client path to it). The purchase still records hasPurchased and raises the player's largest-pack tier exactly like a regular pack credit; the +50 boost bonus stands in for the first-purchase bonus rather than stacking with it, so the section's promise — the base pack plus 50 bonus coins (150 total on the default 100-coin link) — is exact for every buyer.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      packKey: z.enum(["pack100", "pack550", "pack1200"]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      balance: z.number(),
+      packCoins: z.number(),
+      boostAwarded: z.number(),
+      hasPurchased: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const pack = COIN_PACKS.find((p) => p.key === args.packKey);
+      const packCoins = pack?.coins ?? 0;
+      const boostAwarded = BRAIN_BOOST_BONUS_COINS;
+      const credited = packCoins + boostAwarded;
+      const topPackKey =
+        packRank(args.packKey) > packRank(player.topPackKey)
+          ? args.packKey
+          : player.topPackKey;
+      const updated = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${credited}`,
+          hasPurchased: 1,
+          topPackKey,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({ coins: schema.players.coins });
+      const row = updated[0];
+      if (!row) throw new Error("creditBrainBoostPack: update returned no rows");
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        balance: row.coins,
+        packCoins,
+        boostAwarded,
+        hasPurchased: true,
+      };
+    },
+  }),
+
   getSettings: defineAction({
     description:
       "Returns the owner-editable shop settings: Stripe payment links and pack prices/costs.",
@@ -3924,6 +4511,316 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { saved: updates.length };
+    },
+  }),
+
+  getFriendsState: defineAction({
+    description:
+      "Loads the Friends area: the player's personal invite code (minted on first read), their linked friends, the coin gifts they have sent that are still waiting to be accepted, the preset cheers friends have sent them, and the cheer catalog. Cheers carry catalog text only — there is no free-text field anywhere in Friends.",
+    request: z.object({ playerKey: z.string().min(8).max(64) }),
+    response: z.object({
+      inviteCode: z.string(),
+      friends: z.array(
+        z.object({
+          playerKey: z.string(),
+          displayName: z.string(),
+          since: z.string(),
+        }),
+      ),
+      sentPending: z.array(
+        z.object({ giftCoins: z.number(), createdAt: z.string() }),
+      ),
+      sentPendingTotal: z.number(),
+      cheersReceived: z.array(
+        z.object({
+          id: z.number(),
+          fromName: z.string(),
+          cheerKey: z.string(),
+          text: z.string(),
+          createdAt: z.string(),
+        }),
+      ),
+      cheerOptions: z.array(z.object({ key: z.string(), text: z.string() })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const inviteCode = await getOrMintInviteCode(db, args.playerKey);
+      const friends = await getFriendsList(db, args.playerKey);
+      // Loading the Friends area is what brings 30-day-old gifts
+      // home: expired ones refund to the Vault before the pending
+      // list is read, so they never show as still waiting.
+      await expireStaleFriendGifts(db, args.playerKey);
+      const pending = await getPendingGifts(db, args.playerKey);
+      const cheersReceived = await getCheersReceived(db, args.playerKey);
+      return {
+        inviteCode,
+        friends,
+        sentPending: pending.map((g) => ({
+          giftCoins: g.giftCoins,
+          createdAt: g.createdAt.toISOString(),
+        })),
+        sentPendingTotal: pending.reduce((sum, g) => sum + g.giftCoins, 0),
+        cheersReceived,
+        cheerOptions: CHEERS.map((c) => ({ key: c.key as string, text: c.text as string })),
+      };
+    },
+  }),
+
+  sendInviteGift: defineAction({
+    description:
+      "Sends a coin gift to a future friend: the chosen amount (25, 50, or 100) leaves the sender's Vault right away and waits as a pending gift on their personal invite code. When a brand-new player opens the invite link and accepts, the pending gifts land in their wallet and the sender earns +25. A gift still unaccepted after 30 days expires and the held coins return to the sender's Vault.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      amount: z.union([z.literal(25), z.literal(50), z.literal(100)]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      giftCoins: z.number(),
+      vaultCoins: z.number(),
+      pendingTotal: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // Expire first (a no-op for a player with no stale gifts),
+      // so the Vault balance and pending total this send reports
+      // already include any 30-day refunds.
+      await expireStaleFriendGifts(db, args.playerKey);
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      await getOrMintInviteCode(db, args.playerKey);
+      // Atomic conditional debit: the Vault only pays when it
+      // actually holds the gift amount, so a double-tap or a stale
+      // screen can never send the Vault negative.
+      const debited = await db
+        .update(schema.players)
+        .set({
+          vaultCoins: sql`${schema.players.vaultCoins} - ${args.amount}`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.players.playerKey, args.playerKey),
+            gte(schema.players.vaultCoins, args.amount),
+          ),
+        )
+        .returning({ vaultCoins: schema.players.vaultCoins });
+      const row = debited[0];
+      if (!row) {
+        const pending = await getPendingGifts(db, args.playerKey);
+        return {
+          ok: false,
+          giftCoins: 0,
+          vaultCoins: player.vaultCoins,
+          pendingTotal: pending.reduce((sum, g) => sum + g.giftCoins, 0),
+          error: `Your Vault holds ${player.vaultCoins} coins — that's not enough for a ${args.amount}-coin gift. Save a little more first. 💛`,
+        };
+      }
+      await db.insert(schema.friendGifts).values({
+        senderKey: args.playerKey,
+        giftCoins: args.amount,
+      });
+      await logVaultTransaction(
+        db,
+        args.playerKey,
+        "🎁 Gift for a friend (waiting)",
+        -args.amount,
+      );
+      const pending = await getPendingGifts(db, args.playerKey);
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        giftCoins: args.amount,
+        vaultCoins: row.vaultCoins,
+        pendingTotal: pending.reduce((sum, g) => sum + g.giftCoins, 0),
+        error: null,
+      };
+    },
+  }),
+
+  previewInvite: defineAction({
+    description:
+      "Looks at an invite code the way the friend opening the link sees it — without changing anything. Reports whether a gift is waiting for this viewer (available), whether the link is their own (own), whether they are already friends with the sender (friends), whether a gift is waiting but they are an existing player so it cannot pay out (already-playing), whether the sender has no gift waiting right now (no-gift), or whether the code is unknown (not-found).",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      code: z.string().min(4).max(32),
+    }),
+    response: z.object({
+      state: z.enum([
+        "available",
+        "own",
+        "friends",
+        "already-playing",
+        "no-gift",
+        "not-found",
+      ]),
+      giftCoins: z.number(),
+      senderName: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const resolved = await resolveInvite(db, args.playerKey, args.code.trim());
+      return {
+        state: resolved.state,
+        giftCoins: resolved.giftCoins,
+        senderName: resolved.sender ? resolved.sender.displayName : null,
+      };
+    },
+  }),
+
+  claimInvite: defineAction({
+    description:
+      "Accepts a friend's invite gift. Pays ONLY when the viewer is a brand-new player (fresh profile, no progress, never accepted before) and the sender has gift coins waiting: every pending gift from that sender flips to accepted in one atomic update, the summed coins land in the friend's wallet, the two players are linked as friends, and the sender earns the +25 acceptance bonus. Replays, self-invites, and existing players pay nothing — the atomic flip is what makes a second claim find nothing left to pay.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      code: z.string().min(4).max(32),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      state: z.enum([
+        "accepted",
+        "own",
+        "friends",
+        "already-playing",
+        "no-gift",
+        "not-found",
+      ]),
+      giftCoins: z.number(),
+      bonusPaid: z.number(),
+      senderName: z.string().nullable(),
+      balance: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const viewer = await getOrCreatePlayer(db, args.playerKey);
+      const resolved = await resolveInvite(db, args.playerKey, args.code.trim());
+      const sender = resolved.sender;
+      if (!sender || resolved.state !== "available") {
+        return {
+          ok: false,
+          state: resolved.state === "available" ? "no-gift" : resolved.state,
+          giftCoins: 0,
+          bonusPaid: 0,
+          senderName: sender ? sender.displayName : null,
+          balance: viewer.coins,
+        };
+      }
+      // Atomic flip: every pending gift from this sender becomes
+      // this friend's, in one update. A replayed or racing claim
+      // matches no pending rows and pays nothing.
+      const flipped = await db
+        .update(schema.friendGifts)
+        .set({
+          status: "accepted",
+          friendKey: args.playerKey,
+          acceptedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.friendGifts.senderKey, sender.playerKey),
+            eq(schema.friendGifts.status, "pending"),
+          ),
+        )
+        .returning({ giftCoins: schema.friendGifts.giftCoins });
+      const giftCoins = flipped.reduce((sum, g) => sum + g.giftCoins, 0);
+      if (giftCoins <= 0) {
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        return {
+          ok: false,
+          state: "no-gift" as const,
+          giftCoins: 0,
+          bonusPaid: 0,
+          senderName: sender.displayName,
+          balance: fresh.coins,
+        };
+      }
+      // The gift lands in the new friend's wallet…
+      const credited = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${giftCoins}`,
+          createdViaInvite: 1,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({ coins: schema.players.coins });
+      // …the two players are linked as friends (the unique pair
+      // makes a repeat link a no-op)…
+      const [pa, pb] = friendPair(args.playerKey, sender.playerKey);
+      await db
+        .insert(schema.friendships)
+        .values({ playerA: pa, playerB: pb })
+        .onConflictDoNothing();
+      // …and the sender earns the +25 acceptance bonus — only ever
+      // here, on acceptance, never on sending.
+      await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${FRIEND_ACCEPT_BONUS}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, sender.playerKey));
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        state: "accepted" as const,
+        giftCoins,
+        bonusPaid: FRIEND_ACCEPT_BONUS,
+        senderName: sender.displayName,
+        balance: credited[0]?.coins ?? viewer.coins + giftCoins,
+      };
+    },
+  }),
+
+  sendCheer: defineAction({
+    description:
+      "Sends a preset cheer to a linked friend. The request takes a cheer catalog key ONLY — there is no text field, so nothing a player types can ever be sent or shown; the words always come from the server's preset list. Only linked friends can cheer each other, and a simple hourly cap keeps it friendly.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      toPlayerKey: z.string().min(8).max(64),
+      cheerKey: z.enum(CHEER_KEYS),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      if (args.toPlayerKey === args.playerKey) {
+        return { ok: false, error: "That cheer is for a friend — pick one from your list. 💛" };
+      }
+      const friendship = await getFriendship(db, args.playerKey, args.toPlayerKey);
+      if (!friendship) {
+        return {
+          ok: false,
+          error: "Cheers are for friends — you two aren't linked yet.",
+        };
+      }
+      const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+      const recent = await db
+        .select()
+        .from(schema.friendCheers)
+        .where(
+          and(
+            eq(schema.friendCheers.fromKey, args.playerKey),
+            gte(schema.friendCheers.createdAt, hourAgo),
+          ),
+        );
+      if (recent.length >= CHEER_HOURLY_CAP) {
+        return {
+          ok: false,
+          error: "Whoa — that's a lot of cheers! Take a breath and try again in a bit. 💛",
+        };
+      }
+      await db.insert(schema.friendCheers).values({
+        fromKey: args.playerKey,
+        toKey: args.toPlayerKey,
+        cheerKey: args.cheerKey,
+      });
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
     },
   }),
 } satisfies ActionsModule;
