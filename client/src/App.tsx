@@ -1563,7 +1563,7 @@ function PerksStrip({ equipped, level }: { equipped: string[]; level: 1 | 2 | 3 
     level === 1 ? c.level1 : level === 2 ? c.level2 : level === 3 ? c.level3 : level === 4 ? c.level4 : level === 5 ? c.level5 : level === 6 ? c.level6 : level === 7 ? c.level7 : c.level8;
   return (
     <p
-      className="max-w-sm rounded-full border border-[var(--mint)]/60 bg-[var(--mint)]/10 px-3.5 py-1 text-center font-display text-[13px] font-black leading-snug text-[#a9e38f]"
+      className="max-w-sm rounded-full border border-[var(--mint)]/60 bg-[var(--mint)]/10 px-3 py-0.5 text-center font-display text-[11px] font-black leading-tight text-[#a9e38f]"
       aria-label={`Perks on for this run: ${chips.map((c) => label(c)).join(", ")}`}
     >
       ⭐{" "}
@@ -1740,7 +1740,7 @@ function WordsToKnowButton({ className }: { className?: string }) {
       aria-label="Words to Know — plain-language definitions of the money words in this game"
       className={
         className ??
-        "rounded-full bg-[var(--surface-2)] px-6 py-3.5 font-display text-base font-bold text-[var(--text)]"
+        "rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-sm font-bold text-[var(--text)]"
       }
     >
       📖 Words to Know
@@ -5173,14 +5173,14 @@ function RoadAheadNotify({
     <div
       className={
         compact
-          ? "w-full max-w-sm rounded-[20px] border-2 border-[var(--accent)]/70 bg-[var(--accent)]/10 px-3 py-2 text-left"
+          ? "w-full max-w-sm rounded-[20px] border-2 border-[var(--accent)]/70 bg-[var(--accent)]/10 px-2.5 py-1.5 text-left"
           : "rounded-[var(--radius)] border-2 border-[var(--accent)]/60 bg-[var(--accent)]/10 px-4 py-3"
       }
     >
       <p
         className={
           compact
-            ? "text-sm leading-snug text-[var(--text)]"
+            ? "text-[13px] leading-tight text-[var(--text)]"
             : "text-base leading-relaxed text-[var(--text)]"
         }
       >
@@ -5231,7 +5231,7 @@ function RoadAheadNotify({
         </p>
       ) : (
         <form
-          className="mt-2"
+          className="mt-1.5"
           onSubmit={(e) => {
             e.preventDefault();
             submit();
@@ -5247,7 +5247,7 @@ function RoadAheadNotify({
           >
             📧 Get notified when the new levels drop
           </label>
-          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          <div className="mt-1 flex flex-wrap items-center gap-2">
             <input
               {...FIELDS.saveNotifySignup.email}
               id={compact ? "notify-email-win" : "notify-email-roadmap"}
@@ -6668,11 +6668,11 @@ function PowerupPicker({
   })).filter((p) => p.quantity > 0);
   if (owned.length === 0) return null;
   return (
-    <div className="w-full max-w-xs rounded-2xl border border-[var(--accent)]/50 bg-[var(--surface)]/85 px-3 py-2.5">
-      <p className="font-display text-sm font-black text-[var(--text)]">
+    <div className="w-full max-w-xs rounded-2xl border border-[var(--accent)]/50 bg-[var(--surface)]/85 px-2.5 py-2">
+      <p className="font-display text-[13px] font-black text-[var(--text)]">
         ⚡ Your power-ups — tap to arm for this run
       </p>
-      <div className="mt-1.5 flex flex-col gap-1.5">
+      <div className="mt-1 flex flex-col gap-1">
         {owned.map((p) => {
           const info = POWERUP_DISPLAY[p.key];
           const armed = selected.includes(p.key);
@@ -6684,7 +6684,7 @@ function PowerupPicker({
               onClick={() => onToggle(p.key)}
               aria-pressed={armed}
               aria-label={`${info?.name ?? p.key}: ${info?.short ?? ""}. You have ${p.quantity}. ${armed ? "Armed for this run — tap to disarm" : "Tap to arm for this run"}`}
-              className={`flex items-center justify-between gap-2 rounded-full px-3.5 py-2 font-display text-sm font-bold disabled:opacity-60 ${
+              className={`flex min-h-0 items-center justify-between gap-2 rounded-full px-3 py-1 font-display text-xs font-bold disabled:opacity-60 ${
                 armed
                   ? "bg-[var(--accent)] text-[var(--accent-ink)]"
                   : "bg-[var(--surface-2)] text-[var(--text)]"
@@ -6699,7 +6699,7 @@ function PowerupPicker({
           );
         })}
       </div>
-      <p className="mt-1.5 text-[11px] leading-snug text-[var(--dim)]">
+      <p className="mt-1 text-[10px] leading-tight text-[var(--dim)]">
         An armed power-up is used up when the run starts — win or lose.
       </p>
     </div>
@@ -8374,14 +8374,18 @@ function CoinCatch({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            // Dec 16, 2026: once measured, the board keeps that size in
-            // EVERY phase. The ready/done screens used to stretch it to
-            // 100% of a taller area (their HUD was hidden then), so each
-            // Start / Play again visibly shrank the board.
-            boardSize
-              ? { width: boardSize.w, height: boardSize.h }
-              : phase !== "playing"
-                ? { width: "100%", height: "100%" }
+            // Dec 16, 2026: the playing board keeps its measured size
+            // in every phase — the ResizeObserver guard above holds
+            // it steady. Dec 17, 2026: outside a run the wrapper
+            // again fills the whole board area (the pattern Levels 7
+            // and 8 already used), so the cover and end panels get
+            // the area's full height. The area is the same size in
+            // every phase now that the HUD keeps its space, so the
+            // measured playing board never changes.
+            phase !== "playing"
+              ? { width: "100%", height: "100%" }
+              : boardSize
+                ? { width: boardSize.w, height: boardSize.h }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -8458,13 +8462,23 @@ function CoinCatch({
             ⏳ Slowing…
           </div>
         )}
+        {/* Dec 17, 2026: cover and end panels are full-screen fixed
+            sheets, so every panel fits one phone screen with all its
+            buttons visible and no scrolling (see the board wrapper). */}
         {phase === "ready" && (
-          <div className="absolute inset-0 overflow-y-auto bg-[#06142a]/80">
+          <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]/80">
+            <button
+              type="button"
+              onClick={() => go("levels")}
+              className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+            >
+              ← All levels
+            </button>
             <div className="flex min-h-full flex-col items-center justify-center gap-1.5 p-3.5 text-center">
-            <img src={heroCutout} alt="" className="w-10" style={{ imageRendering: "pixelated" }} />
+            <img src={heroCutout} alt="" className="w-8" style={{ imageRendering: "pixelated" }} />
             {/* Short rules up front — a few lines only. The full rules
                 live behind the How to Play button below. */}
-            <div className="max-w-xs space-y-1 font-display text-base font-bold text-[var(--text)]">
+            <div className="max-w-xs space-y-1 font-display text-sm font-bold text-[var(--text)]">
               <p>Catch coins and green bills.</p>
               <p>
                 Dodge <span className="text-[var(--danger)]">red fees</span> — 3 ends the run.
@@ -8495,14 +8509,14 @@ function CoinCatch({
                 type="button"
                 onClick={() => void handleStart()}
                 disabled={arming}
-                className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
+                className="rounded-full bg-[var(--accent)] px-6 py-2.5 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
               >
                 {arming ? "Arming…" : "Start catching"}
               </button>
               <button
                 type="button"
                 onClick={() => setShowHowTo(true)}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3.5 font-display text-base font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-sm font-bold text-[var(--text)]"
               >
                 How to Play
               </button>
@@ -8512,7 +8526,14 @@ function CoinCatch({
           </div>
         )}
         {phase === "done" && result && (
-          <div className="absolute inset-0 overflow-y-auto bg-[#06142a]/85">
+          <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]/85">
+            <button
+              type="button"
+              onClick={() => go("levels")}
+              className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+            >
+              ← All levels
+            </button>
             <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
             {celebrateEnding ? (
               <>
@@ -8610,21 +8631,21 @@ function CoinCatch({
                 type="button"
                 onClick={() => void handleStart()}
                 disabled={arming}
-                className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)] disabled:opacity-60"
+                className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display font-bold text-[var(--accent-ink)] disabled:opacity-60"
               >
                 {arming ? "Arming…" : "Play again"}
               </button>
               <button
                 type="button"
                 onClick={() => go("brain")}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
               >
                 Brain Gym →
               </button>
               <button
                 type="button"
                 onClick={() => setShowHowTo(true)}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
               >
                 How to Play
               </button>
@@ -8637,7 +8658,7 @@ function CoinCatch({
         )}
         {showHowTo && (
           <div
-            className="absolute inset-0 z-30 overflow-y-auto bg-[#06142a]/95"
+            className="fixed inset-0 z-[60] overflow-y-auto bg-[#06142a]/95"
             role="dialog"
             aria-label="How to Play — the full Coin Catch rules"
           >
@@ -11024,14 +11045,18 @@ function BudgetMaze({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            // Dec 16, 2026: once measured, the board keeps that size in
-            // EVERY phase. The ready/done screens used to stretch it to
-            // 100% of a taller area (their HUD was hidden then), so each
-            // Start / Play again visibly shrank the board.
-            boardSize
-              ? { width: boardSize.w, height: boardSize.h }
-              : phase !== "playing"
-                ? { width: "100%", height: "100%" }
+            // Dec 16, 2026: the playing board keeps its measured size
+            // in every phase — the ResizeObserver guard above holds
+            // it steady. Dec 17, 2026: outside a run the wrapper
+            // again fills the whole board area (the pattern Levels 7
+            // and 8 already used), so the cover and end panels get
+            // the area's full height. The area is the same size in
+            // every phase now that the HUD keeps its space, so the
+            // measured playing board never changes.
+            phase !== "playing"
+              ? { width: "100%", height: "100%" }
+              : boardSize
+                ? { width: boardSize.w, height: boardSize.h }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -11204,11 +11229,21 @@ function BudgetMaze({
             </div>
           </div>
         )}
+        {/* Dec 17, 2026: cover and end panels are full-screen fixed
+            sheets, so every panel fits one phone screen with all its
+            buttons visible and no scrolling (see the board wrapper). */}
         {phase === "ready" && (
-          <div className="absolute inset-0 overflow-y-auto bg-[#06142a]/80">
-            <div className="flex min-h-full flex-col items-center justify-center gap-1.5 p-3.5 text-center">
-            <img src={heroCutout} alt="" className="w-10" style={{ imageRendering: "pixelated" }} />
-            <div className="max-w-sm space-y-1 font-display text-lg font-bold text-[var(--text)]">
+          <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]/80">
+            <button
+              type="button"
+              onClick={() => go("levels")}
+              className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+            >
+              ← All levels
+            </button>
+            <div className="flex min-h-full flex-col items-center justify-center gap-1 p-3 text-center">
+            <img src={heroCutout} alt="" className="w-8" style={{ imageRendering: "pixelated" }} />
+            <div className="max-w-sm space-y-1 font-display text-base font-bold leading-snug text-[var(--text)]">
               <p>Grab every need on your list.</p>
               <p>
                 Dodge the <span className="text-[var(--danger)]">impulse buys</span> — they
@@ -11220,26 +11255,26 @@ function BudgetMaze({
               </p>
               <p>Every 100 points: faster, tighter, and more impulse buys — and the Bonus Reward&apos;s last 100 is lightning!</p>
             </div>
-            <p className="rounded-full border-2 border-[var(--accent)] bg-[var(--accent)]/15 px-5 py-2 text-center font-display text-lg font-black text-[var(--text)]">
+            <p className="rounded-full border-2 border-[var(--accent)] bg-[var(--accent)]/15 px-4 py-1.5 text-center font-display text-base font-black text-[var(--text)]">
               🛒 Your <Term k="budget">budget</Term>: <span className="font-arcade text-[var(--accent)]">{fmtMoney(tuning.budget)}</span>
               {" "}· {tuning.list.length} needs on your list
             </p>
             <PerksStrip equipped={equipped} level={2} />
-            <p className="max-w-sm font-display text-base font-bold text-[var(--accent)]">
+            <p className="max-w-sm font-display text-sm font-bold text-[var(--accent)]">
               A list, a budget, real choices — the everyday money maze.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
                 onClick={startGame}
-                className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)]"
+                className="rounded-full bg-[var(--accent)] px-6 py-2.5 font-display text-base font-black text-[var(--accent-ink)]"
               >
                 Start shopping
               </button>
               <button
                 type="button"
                 onClick={() => setShowHowTo(true)}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3.5 font-display text-base font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-sm font-bold text-[var(--text)]"
               >
                 How to Play
               </button>
@@ -11249,7 +11284,14 @@ function BudgetMaze({
           </div>
         )}
         {phase === "done" && result && (
-          <div className="absolute inset-0 overflow-y-auto bg-[#06142a]/85">
+          <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]/85">
+            <button
+              type="button"
+              onClick={() => go("levels")}
+              className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+            >
+              ← All levels
+            </button>
             <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
             {celebrateEnding ? (
               <>
@@ -11335,21 +11377,21 @@ function BudgetMaze({
               <button
                 type="button"
                 onClick={startGame}
-                className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+                className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display font-bold text-[var(--accent-ink)]"
               >
                 Shop again
               </button>
               <button
                 type="button"
                 onClick={() => go("play-level1")}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
               >
                 Level 1 →
               </button>
               <button
                 type="button"
                 onClick={() => setShowHowTo(true)}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
               >
                 How to Play
               </button>
@@ -11362,7 +11404,7 @@ function BudgetMaze({
         )}
         {showHowTo && (
           <div
-            className="absolute inset-0 z-30 overflow-y-auto bg-[#06142a]/95"
+            className="fixed inset-0 z-[60] overflow-y-auto bg-[#06142a]/95"
             role="dialog"
             aria-label="How to Play — the full Budget Maze rules"
           >
@@ -13734,14 +13776,18 @@ function BillBuster({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            // Dec 16, 2026: once measured, the board keeps that size in
-            // EVERY phase. The ready/done screens used to stretch it to
-            // 100% of a taller area (their HUD was hidden then), so each
-            // Start / Play again visibly shrank the board.
-            boardSize
-              ? { width: boardSize.w, height: boardSize.h }
-              : phase !== "playing"
-                ? { width: "100%", height: "100%" }
+            // Dec 16, 2026: the playing board keeps its measured size
+            // in every phase — the ResizeObserver guard above holds
+            // it steady. Dec 17, 2026: outside a run the wrapper
+            // again fills the whole board area (the pattern Levels 7
+            // and 8 already used), so the cover and end panels get
+            // the area's full height. The area is the same size in
+            // every phase now that the HUD keeps its space, so the
+            // measured playing board never changes.
+            phase !== "playing"
+              ? { width: "100%", height: "100%" }
+              : boardSize
+                ? { width: boardSize.w, height: boardSize.h }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -14209,10 +14255,20 @@ function BillBuster({
             ⏳ Slowing…
           </div>
         )}
+        {/* Dec 17, 2026: cover and end panels are full-screen fixed
+            sheets, so every panel fits one phone screen with all its
+            buttons visible and no scrolling (see the board wrapper). */}
         {phase === "ready" && (
-          <div className="absolute inset-0 overflow-y-auto bg-[#06142a]">
-            <div className="flex min-h-full flex-col items-center justify-center gap-0.5 px-1.5 py-1 text-center">
-            <div className="max-w-sm space-y-0.5 font-display text-[15px] font-bold leading-snug text-[var(--text)]">
+          <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]">
+            <button
+              type="button"
+              onClick={() => go("levels")}
+              className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+            >
+              ← All levels
+            </button>
+            <div className="flex min-h-full flex-col items-center justify-center gap-0 px-1.5 py-1 text-center">
+            <div className="max-w-sm space-y-0.5 font-display text-[13px] font-bold leading-tight text-[var(--text)]">
               <p>Catch the bill envelopes — pay all {tuning.bills.length} must-pay bills.</p>
               <p>
                 Pay on time <span className="text-[var(--accent)]">+25</span> · early{" "}
@@ -14224,11 +14280,11 @@ function BillBuster({
                 per 100.
               </p>
             </div>
-            <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)]/70 px-3 py-1.5">
+            <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)]/70 px-2.5 py-1">
               <div className="flex flex-col gap-0.5 text-left">
                 <p
                   id="bill-buster-career-label"
-                  className="font-display text-sm font-black uppercase tracking-widest text-[var(--accent)]"
+                  className="font-display text-xs font-black uppercase tracking-widest text-[var(--accent)]"
                 >
                   💼 Pick your career
                 </p>
@@ -14247,7 +14303,7 @@ function BillBuster({
                         aria-checked={picked}
                         aria-label={`${c.name} — paycheck ${fmtMoney(c.paycheck)}`}
                         onClick={() => pickCareer(c.key)}
-                        className={`flex min-w-0 flex-col items-start gap-0 rounded-2xl px-3 py-1 text-left ${
+                        className={`flex min-h-0 min-w-0 flex-row items-baseline gap-1.5 rounded-2xl px-2.5 py-1 text-left ${
                           picked
                             ? "bg-[var(--accent)] text-[var(--accent-ink)]"
                             : "bg-[var(--surface-2)] text-[var(--text)]"
@@ -14258,11 +14314,11 @@ function BillBuster({
                             : undefined
                         }
                       >
-                        <span className="w-full truncate font-display text-[13px] font-black leading-tight">
+                        <span className="min-w-0 truncate font-display text-[11px] font-black leading-tight">
                           {picked ? "✓ " : ""}{c.emoji} {c.name}
                         </span>
                         <span
-                          className={`font-arcade text-sm leading-tight ${picked ? "" : "text-[var(--accent)]"}`}
+                          className={`font-arcade text-[12px] leading-tight ${picked ? "" : "text-[var(--accent)]"}`}
                         >
                           {fmtMoney(c.paycheck)}
                         </span>
@@ -14289,7 +14345,7 @@ function BillBuster({
               </div>
             </div>
             <PerksStrip equipped={equipped} level={4} />
-            <p className="max-w-sm font-display text-base font-bold leading-snug text-[var(--accent)]">
+            <p className="max-w-sm font-display text-sm font-bold leading-snug text-[var(--accent)]">
               Pay the needs first — a <Term k="late-fee">late fee</Term> is paying extra for the same thing.
             </p>
             <PowerupPicker
@@ -14308,14 +14364,14 @@ function BillBuster({
                 type="button"
                 onClick={() => void handleStart()}
                 disabled={arming}
-                className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
+                className="rounded-full bg-[var(--accent)] px-6 py-2.5 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
               >
                 {arming ? "Arming…" : "Start the week"}
               </button>
               <button
                 type="button"
                 onClick={() => setShowHowTo(true)}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3.5 font-display text-base font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-sm font-bold text-[var(--text)]"
               >
                 How to Play
               </button>
@@ -14325,7 +14381,14 @@ function BillBuster({
           </div>
         )}
         {phase === "done" && result && (
-          <div className="absolute inset-0 overflow-y-auto bg-[#06142a]">
+          <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]">
+            <button
+              type="button"
+              onClick={() => go("levels")}
+              className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+            >
+              ← All levels
+            </button>
             <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
             {celebrateEnding ? (
               <>
@@ -14422,21 +14485,21 @@ function BillBuster({
                 type="button"
                 onClick={() => void handleStart()}
                 disabled={arming}
-                className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)] disabled:opacity-60"
+                className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display font-bold text-[var(--accent-ink)] disabled:opacity-60"
               >
                 {arming ? "Arming…" : "New week"}
               </button>
               <button
                 type="button"
                 onClick={() => go("levels")}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
               >
                 Roadmap →
               </button>
               <button
                 type="button"
                 onClick={() => setShowHowTo(true)}
-                className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
               >
                 How to Play
               </button>
@@ -14449,7 +14512,7 @@ function BillBuster({
         )}
         {showHowTo && (
           <div
-            className="absolute inset-0 z-30 overflow-y-auto bg-[#06142a]"
+            className="fixed inset-0 z-[60] overflow-y-auto bg-[#06142a]"
             role="dialog"
             aria-label="How to Play — the full Bill Buster rules"
           >
@@ -16571,14 +16634,18 @@ function TemptationTrip({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            // Dec 16, 2026: once measured, the board keeps that size in
-            // EVERY phase. The ready/done screens used to stretch it to
-            // 100% of a taller area (their HUD was hidden then), so each
-            // Start / Play again visibly shrank the board.
-            boardSize
-              ? { width: boardSize.w, height: boardSize.h }
-              : phase !== "playing"
-                ? { width: "100%", height: "100%" }
+            // Dec 16, 2026: the playing board keeps its measured size
+            // in every phase — the ResizeObserver guard above holds
+            // it steady. Dec 17, 2026: outside a run the wrapper
+            // again fills the whole board area (the pattern Levels 7
+            // and 8 already used), so the cover and end panels get
+            // the area's full height. The area is the same size in
+            // every phase now that the HUD keeps its space, so the
+            // measured playing board never changes.
+            phase !== "playing"
+              ? { width: "100%", height: "100%" }
+              : boardSize
+                ? { width: boardSize.w, height: boardSize.h }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -16968,19 +17035,29 @@ function TemptationTrip({
             </div>
           )}
 
+          {/* Dec 17, 2026: cover and end panels are full-screen fixed
+              sheets, so every panel fits one phone screen with all its
+              buttons visible and no scrolling (see the board wrapper). */}
           {phase === "ready" && (
             <div
-              className="absolute inset-0 overflow-y-auto"
+              className="fixed inset-0 z-40 overflow-y-auto"
               style={{
                 background:
                   "linear-gradient(180deg, #18204d 0%, #4a2f63 42%, #a8546b 78%, #e08a52 112%)",
               }}
             >
               <div className="flex min-h-full flex-col items-center justify-center gap-0 px-1.5 py-1 text-center">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
                 <p className="rounded-full bg-[#06142a]/70 px-3.5 py-1 font-display text-xs font-black uppercase tracking-widest text-[var(--accent)]">
                   ⭐ The Weekend Everybody Wants
                 </p>
-                <h3 className="font-arcade arcade-shadow text-[22px] leading-none text-[var(--text)]">
+                <h3 className="font-arcade arcade-shadow text-xl leading-none text-[var(--text)]">
                   Temptation Trip
                 </h3>
                 <p className="max-w-sm font-display text-base font-black leading-snug text-[#ffe9a8]">
@@ -16998,7 +17075,7 @@ function TemptationTrip({
                     </p>
                   </div>
                 </div>
-                <div className="max-w-sm space-y-0 font-display text-base font-bold leading-snug text-[var(--text)]">
+                <div className="max-w-sm space-y-0 font-display text-sm font-bold leading-snug text-[var(--text)]">
                   <p>Walk the street — stop at a friend and tap them for their invitation.</p>
                   <p>
                     Go all in, make it cheaper, or say no kindly.{" "}
@@ -17022,21 +17099,21 @@ function TemptationTrip({
                   {" "}· 6 invites · goal {tuning.goal}
                 </p>
                 <PerksStrip equipped={equipped} level={5} />
-                <p className="max-w-sm rounded-2xl bg-[#06142a]/70 px-3 py-1.5 font-display text-[15px] font-bold leading-snug text-[var(--accent)]">
+                <p className="max-w-sm rounded-2xl bg-[#06142a]/70 px-3 py-1.5 font-display text-sm font-bold leading-snug text-[var(--accent)]">
                   The lesson: saying yes to everything is how the budget says no to what matters.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => startRun()}
-                    className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-6 py-2.5 font-display text-base font-black text-[var(--accent-ink)]"
                   >
                     Start the weekend
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3.5 font-display text-base font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-sm font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -17047,7 +17124,14 @@ function TemptationTrip({
           )}
 
           {phase === "done" && result && (
-            <div className="absolute inset-0 overflow-y-auto bg-[#06142a]">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
               <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
                 {celebrateEnding ? (
                   <>
@@ -17130,21 +17214,21 @@ function TemptationTrip({
                   <button
                     type="button"
                     onClick={startRun}
-                    className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display font-bold text-[var(--accent-ink)]"
                   >
                     New weekend
                   </button>
                   <button
                     type="button"
                     onClick={() => go("levels")}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     Roadmap →
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -17157,7 +17241,7 @@ function TemptationTrip({
           )}
           {showHowTo && (
             <div
-              className="absolute inset-0 z-30 overflow-y-auto bg-[#06142a]"
+              className="fixed inset-0 z-[60] overflow-y-auto bg-[#06142a]"
               role="dialog"
               aria-label="How to Play — the full Temptation Trip rules"
             >
@@ -18937,8 +19021,18 @@ function HouseHunt({
           )}
 
           {/* ---- Cover (ready) ---- */}
+          {/* Dec 17, 2026: cover and end panels are full-screen fixed
+              sheets, so every panel fits one phone screen with all its
+              buttons visible and no scrolling (see the board wrapper). */}
           {phase === "ready" && (
-            <div className="absolute inset-0 z-30 overflow-y-auto bg-[#06142a]">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface-2)] px-3.5 py-1.5 font-display text-sm font-black text-[var(--text)]"
+              >
+                ✕ Roadmap
+              </button>
               <div className="flex min-h-full flex-col items-center justify-center gap-0.5 px-1.5 py-2 text-center">
                 <MarqueeLights />
                 <p className="font-arcade arcade-shadow text-2xl leading-tight text-[var(--accent)]">
@@ -18959,7 +19053,7 @@ function HouseHunt({
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-1">
                   {HH_HOUSES.map((h) => (
-                    <span key={h.key} className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-display text-[11px] font-black text-[var(--text)]">
+                    <span key={h.key} className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-display text-[10px] font-black text-[var(--text)]">
                       {h.emoji} {h.name} · {fmtWholeDollars(h.price)}
                     </span>
                   ))}
@@ -18986,14 +19080,14 @@ function HouseHunt({
                     type="button"
                     onClick={() => startRun()}
                     aria-label="Meet Sasha, your realtor, and start House Hunt"
-                    className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-6 py-2.5 font-display text-base font-black text-[var(--accent-ink)]"
                   >
                     Meet Sasha &amp; start →
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3.5 font-display text-base font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-sm font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -19690,7 +19784,14 @@ function HouseHunt({
 
           {/* ---- Done screen ---- */}
           {phase === "done" && (
-            <div className="absolute inset-0 z-30 overflow-y-auto bg-[#06142a]">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface-2)] px-3.5 py-1.5 font-display text-sm font-black text-[var(--text)]"
+              >
+                ✕ Roadmap
+              </button>
               <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
                 {celebrateEnding ? (
                   <>
@@ -19779,21 +19880,21 @@ function HouseHunt({
                   <button
                     type="button"
                     onClick={startRun}
-                    className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display font-bold text-[var(--accent-ink)]"
                   >
                     Hunt again
                   </button>
                   <button
                     type="button"
                     onClick={() => go("levels")}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     Roadmap →
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -19810,7 +19911,14 @@ function HouseHunt({
               Continue here. Walk-away and unsigned finishes
               (signed?.won false) never see this screen. */}
           {phase === "done" && signed?.won && !endingSeen && (
-            <div className="absolute inset-0 z-30 overflow-y-auto bg-[#06142a]" role="dialog" aria-label={`Welcome home — the ending: you bought ${HH_HOUSES[signed.hi]!.name}`}>
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]" role="dialog" aria-label={`Welcome home — the ending: you bought ${HH_HOUSES[signed.hi]!.name}`}>
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface-2)] px-3.5 py-1.5 font-display text-sm font-black text-[var(--text)]"
+              >
+                ✕ Roadmap
+              </button>
               <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
                 <MoneyRain duration={4} />
                 <ConfettiBurst duration={3.2} />
@@ -19860,7 +19968,7 @@ function HouseHunt({
 
           {/* ---- How to Play overlay ---- */}
           {showHowTo && (
-            <div className="absolute inset-0 z-40 overflow-y-auto bg-[#06142a]" role="dialog" aria-label="How to Play — the full House Hunt rules">
+            <div className="fixed inset-0 z-[60] overflow-y-auto bg-[#06142a]" role="dialog" aria-label="How to Play — the full House Hunt rules">
               <div className="flex min-h-full flex-col items-center justify-center gap-3 p-5 text-center">
                 <p className="font-arcade text-2xl text-[var(--accent)]">How to Play</p>
                 <div className="max-w-sm space-y-2.5 text-left text-base text-[var(--text)]">
@@ -22910,14 +23018,18 @@ function CarLotCruise({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            // Dec 16, 2026: once measured, the board keeps that size in
-            // EVERY phase. The ready/done screens used to stretch it to
-            // 100% of a taller area (their HUD was hidden then), so each
-            // Start / Play again visibly shrank the board.
-            boardSize
-              ? { width: boardSize.w, height: boardSize.h }
-              : phase !== "playing"
-                ? { width: "100%", height: "100%" }
+            // Dec 16, 2026: the playing board keeps its measured size
+            // in every phase — the ResizeObserver guard above holds
+            // it steady. Dec 17, 2026: outside a run the wrapper
+            // again fills the whole board area (the pattern Levels 7
+            // and 8 already used), so the cover and end panels get
+            // the area's full height. The area is the same size in
+            // every phase now that the HUD keeps its space, so the
+            // measured playing board never changes.
+            phase !== "playing"
+              ? { width: "100%", height: "100%" }
+              : boardSize
+                ? { width: boardSize.w, height: boardSize.h }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -23876,9 +23988,19 @@ function CarLotCruise({
             </div>
           )}
 
+          {/* Dec 17, 2026: cover and end panels are full-screen fixed
+              sheets, so every panel fits one phone screen with all its
+              buttons visible and no scrolling (see the board wrapper). */}
           {phase === "ready" && (
-            <div className="absolute inset-0 bg-[#06142a]">
-              <div className="flex h-full flex-col items-center justify-center gap-1 px-3 py-2 text-center">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
+              <div className="flex min-h-full flex-col items-center justify-center gap-1 px-3 py-2 text-center">
                 <img src={heroCutout} alt="" className="w-7" style={{ imageRendering: "pixelated" }} />
                 <div className="max-w-sm space-y-0.5 font-display text-base font-bold leading-tight text-[var(--text)]">
                   <p>First, meet Jay — he runs this lot.</p>
@@ -23895,7 +24017,7 @@ function CarLotCruise({
                     rolls in.
                   </p>
                 </div>
-                <p className="rounded-full border-2 border-[var(--accent)] bg-[var(--accent)]/15 px-4 py-1.5 text-center font-display text-base font-black text-[var(--text)]">
+                <p className="rounded-full border-2 border-[var(--accent)] bg-[var(--accent)]/15 px-4 py-1.5 text-center font-display text-sm font-black text-[var(--text)]">
                   🚗 Your car budget:{" "}
                   <span className="font-arcade text-[var(--accent)]">{fmtWholeDollars(tuning.budget)}</span>
                   {" "}· signing smart banks {winPrize} coins
@@ -23913,18 +24035,18 @@ function CarLotCruise({
                   <button
                     type="button"
                     onClick={startRun}
-                    className="rounded-full bg-[var(--accent)] px-6 py-2.5 font-display text-base font-black text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-5 py-2 font-display text-base font-black text-[var(--accent-ink)]"
                   >
                     Meet Jay &amp; start →
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-base font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-4 py-2 font-display text-sm font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
-                  <WordsToKnowButton className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-base font-bold text-[var(--text)]" />
+                  <WordsToKnowButton className="rounded-full bg-[var(--surface-2)] px-4 py-2 font-display text-sm font-bold text-[var(--text)]" />
                 </div>
               </div>
             </div>
@@ -23932,10 +24054,17 @@ function CarLotCruise({
 
           {phase === "done" && result && result.won && result.carName && signedCarObj && !receiptSeen && (
             <div
-              className="absolute inset-0 z-20 flex flex-col bg-[#06142a]"
+              className="fixed inset-0 z-40 flex flex-col bg-[#06142a]"
               role="dialog"
               aria-label={`Sales receipt for your ${signedCarObj.name}, with your shiny new keys`}
             >
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
               <div className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto px-4 py-3">
                 <MoneyRain duration={3} />
                 <p className="congrats-pop congrats-flash font-arcade arcade-shadow text-center text-3xl leading-tight text-[var(--accent)]">
@@ -24079,7 +24208,14 @@ function CarLotCruise({
           )}
 
           {phase === "done" && result && (receiptSeen || !result.won || !result.carName) && (
-            <div className="absolute inset-0 overflow-y-auto bg-[#06142a]">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
               <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
                 {celebrateEnding ? (
                   <>
@@ -24174,21 +24310,21 @@ function CarLotCruise({
                   <button
                     type="button"
                     onClick={startRun}
-                    className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display font-bold text-[var(--accent-ink)]"
                   >
                     Cruise again
                   </button>
                   <button
                     type="button"
                     onClick={() => go("levels")}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     Roadmap →
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -24201,7 +24337,7 @@ function CarLotCruise({
           )}
           {showHowTo && (
             <div
-              className="absolute inset-0 z-30 overflow-y-auto bg-[#06142a]"
+              className="fixed inset-0 z-[60] overflow-y-auto bg-[#06142a]"
               role="dialog"
               aria-label="How to Play — the full Car Lot Cruise rules"
             >
@@ -29290,8 +29426,18 @@ function CreditComeback({
               </div>
             </div>
           )}
+          {/* Dec 17, 2026: cover and end panels are full-screen fixed
+              sheets, so every panel fits one phone screen with all its
+              buttons visible and no scrolling (see the board wrapper). */}
           {phase === "ready" && (
-            <div className="absolute inset-0 overflow-y-auto bg-[#06142a]/85">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]/85">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
               <div className="flex min-h-full flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 text-center">
                 <img src={heroCutout} alt="" className="w-7" style={{ imageRendering: "pixelated" }} />
                 <p className="font-arcade text-xl leading-tight text-[var(--accent)]">
@@ -29307,7 +29453,7 @@ function CreditComeback({
                     rules live behind the How to Play button below. The
                     score meter stays in the HUD once the run starts;
                     the win line below carries the climb on the cover. */}
-                <div className="max-w-sm space-y-0.5 font-display text-base font-bold leading-snug text-[var(--text)]">
+                <div className="max-w-sm space-y-0.5 font-display text-[15px] font-bold leading-snug text-[var(--text)]">
                   <p>Catch good cards — on-time payments build your score.</p>
                   <p>
                     Catch a <span className="text-[var(--danger)]">bad card</span>? Fix it smart — or leave it and take a strike (3 ends the run).
@@ -29325,14 +29471,14 @@ function CreditComeback({
                   <button
                     type="button"
                     onClick={startGame}
-                    className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-6 py-2.5 font-display text-base font-black text-[var(--accent-ink)]"
                   >
                     Start your comeback
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3.5 font-display text-base font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-sm font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -29342,7 +29488,14 @@ function CreditComeback({
             </div>
           )}
           {phase === "done" && result && (
-            <div className="absolute inset-0 overflow-y-auto bg-[#06142a]/97">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]/97">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
               <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
                 {celebrateEnding ? (
                   <>
@@ -29421,21 +29574,21 @@ function CreditComeback({
                   <button
                     type="button"
                     onClick={startGame}
-                    className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display font-bold text-[var(--accent-ink)]"
                   >
                     Play again
                   </button>
                   <button
                     type="button"
                     onClick={() => go("levels")}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     Roadmap →
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -29549,7 +29702,7 @@ function CreditComeback({
           )}
           {showHowTo && (
             <div
-              className="absolute inset-0 z-40 overflow-y-auto bg-[#06142a]/95"
+              className="fixed inset-0 z-[60] overflow-y-auto bg-[#06142a]/95"
               role="dialog"
               aria-label="How to Play — the full Credit Comeback rules"
             >
@@ -31527,8 +31680,18 @@ function GrowYourMoney({
               </div>
             </div>
           )}
+          {/* Dec 17, 2026: cover and end panels are full-screen fixed
+              sheets, so every panel fits one phone screen with all its
+              buttons visible and no scrolling (see the board wrapper). */}
           {phase === "ready" && (
-            <div className="absolute inset-0 overflow-y-auto bg-[#06142a]/85">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]/85">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
               <div className="flex min-h-full flex-col items-center justify-center gap-0.5 px-1.5 py-1.5 text-center">
                 <img src={heroCutout} alt="" className="w-7" style={{ imageRendering: "pixelated" }} />
                 <p className="font-arcade text-xl leading-tight text-[var(--accent)]">
@@ -31542,7 +31705,7 @@ function GrowYourMoney({
                 </p>
                 {/* Short rules up front — three lines only. The full
                     rules live behind the How to Play button below. */}
-                <div className="max-w-sm space-y-0.5 font-display text-base font-bold leading-snug text-[var(--text)]">
+                <div className="max-w-sm space-y-0.5 font-display text-[15px] font-bold leading-snug text-[var(--text)]">
                   <p>Catch good chances — dividends and steady growth make your $100 grow.</p>
                   <p>
                     Catch a <span className="text-[var(--danger)]">hype trap</span>? Fix it smart — or fall for it and pay (3 strikes ends the run).
@@ -31560,14 +31723,14 @@ function GrowYourMoney({
                   <button
                     type="button"
                     onClick={startGame}
-                    className="rounded-full bg-[var(--accent)] px-7 py-3.5 font-display text-base font-black text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-6 py-2.5 font-display text-base font-black text-[var(--accent-ink)]"
                   >
                     Start growing
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3.5 font-display text-base font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display text-sm font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -31577,23 +31740,30 @@ function GrowYourMoney({
             </div>
           )}
           {phase === "done" && result && (
-            <div className="absolute inset-0 overflow-y-auto bg-[#06142a]/97">
-              <div className="flex min-h-full flex-col items-center justify-center gap-1.5 px-3 py-2.5 text-center">
+            <div className="fixed inset-0 z-40 overflow-y-auto bg-[#06142a]/97">
+              <button
+                type="button"
+                onClick={() => go("levels")}
+                className="absolute left-2.5 top-2.5 z-10 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-bold text-[var(--dim)]"
+              >
+                ← All levels
+              </button>
+              <div className="flex min-h-full flex-col items-center justify-center gap-1 px-3 py-1.5 text-center">
                 {celebrateEnding ? (
                   <>
                     <MoneyRain duration={4} />
                     <ConfettiBurst duration={3.2} />
                     <MarqueeLights />
-                    <p className="congrats-pop congrats-flash font-arcade arcade-shadow text-center text-2xl leading-tight text-[var(--accent)] sm:text-3xl">
+                    <p className="congrats-pop congrats-flash font-arcade arcade-shadow text-center text-xl leading-tight text-[var(--accent)] sm:text-3xl">
                       Congratulations!
                     </p>
-                    <p className="font-display text-xl font-black">
+                    <p className="font-display text-lg font-black">
                       🏁 You finished the Smart Money Roadmap!
                     </p>
                     <p className="font-display text-base font-black text-[#a9e38f]">
                       🌱 Your $100 grew to ${result.endValue}!
                     </p>
-                    <p className="max-w-sm text-sm leading-snug text-[var(--text)]">
+                    <p className="max-w-sm text-[12px] leading-tight text-[var(--text)]">
                       {result.end === "maxed"
                         ? `You collected all the way to the ${tuning.bonusCap}-point cap — a perfect growing season. `
                         : ""}
@@ -31609,14 +31779,14 @@ function GrowYourMoney({
                     Game Over
                   </p>
                 )}
-                <p className="max-w-sm text-sm leading-snug text-[var(--text)]">
+                <p className="max-w-sm text-[12px] leading-tight text-[var(--text)]">
                   {result.end === "bonusStrikes"
                     ? `Your win banked ${winPrize} coins. Three bad money moves ended the Bonus Reward — the win stands.`
                     : result.won
                       ? "Don't just save it — grow it. Small, steady money grows big over time — and yours just did."
                       : "Three strikes — three hype traps got the better of the run. No shame in a practice run: every try teaches your eyes what to catch and what to research first. Go again!"}
                 </p>
-                <p className="text-sm text-[var(--dim)]">
+                <p className="text-[13px] text-[var(--dim)]">
                   Good catches: {result.goodMoves} · You earned {result.score} /{" "}
                   {result.won ? tuning.bonusCap : tuning.target} points
                   {result.end === "maxed" && (
@@ -31644,11 +31814,6 @@ function GrowYourMoney({
                   </p>
                 )}
                 {celebrateEnding && (
-                  <p className="max-w-sm rounded-[20px] border-2 border-[var(--mint)] bg-[var(--mint)]/10 px-4 py-2 font-display text-sm font-black text-[#a9e38f]">
-                    🏁 Stop 8 cleared — the whole journey is yours. Replay any stop on the Roadmap any time.
-                  </p>
-                )}
-                {celebrateEnding && (
                   <RoadAheadNotify
                     playerKey={playerKey}
                     notifySignup={notifySignup}
@@ -31659,21 +31824,21 @@ function GrowYourMoney({
                   <button
                     type="button"
                     onClick={startGame}
-                    className="rounded-full bg-[var(--accent)] px-6 py-3 font-display font-bold text-[var(--accent-ink)]"
+                    className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display font-bold text-[var(--accent-ink)]"
                   >
                     Play again
                   </button>
                   <button
                     type="button"
                     onClick={() => go("levels")}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     Roadmap →
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowHowTo(true)}
-                    className="rounded-full bg-[var(--surface-2)] px-6 py-3 font-display font-bold text-[var(--text)]"
+                    className="rounded-full bg-[var(--surface-2)] px-5 py-2.5 font-display font-bold text-[var(--text)]"
                   >
                     How to Play
                   </button>
@@ -31787,7 +31952,7 @@ function GrowYourMoney({
           )}
           {showHowTo && (
             <div
-              className="absolute inset-0 z-40 overflow-y-auto bg-[#06142a]/95"
+              className="fixed inset-0 z-[60] overflow-y-auto bg-[#06142a]/95"
               role="dialog"
               aria-label="How to Play — the full Grow Your Money rules"
             >
