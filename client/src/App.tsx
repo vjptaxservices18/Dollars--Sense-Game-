@@ -6845,11 +6845,25 @@ function CoinCatch({
   useEffect(() => {
     const area = boardAreaRef.current;
     if (!area) return;
+    // Dec 16, 2026: the board must never shrink mid-session. A smaller
+    // measured width is ignored unless the window itself changed size
+    // (rotation / a real resize), so a transient layout shift — HUD
+    // content wrapping taller mid-run — can't shrink the board between
+    // one play and the next.
+    let winW = window.innerWidth;
+    let winH = window.innerHeight;
+    let acceptedW = 0;
     const measure = () => {
       const rect = area.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const w = Math.max(0, Math.floor(Math.min(rect.width, rect.height * 0.78)));
       if (w <= 0) return;
+      const winChanged =
+        window.innerWidth !== winW || window.innerHeight !== winH;
+      if (!winChanged && acceptedW > 0 && w < acceptedW) return;
+      winW = window.innerWidth;
+      winH = window.innerHeight;
+      acceptedW = w;
       setBoardSize((prev) =>
         prev && prev.w === w ? prev : { w, h: Math.floor(w / 0.78) },
       );
@@ -8213,7 +8227,7 @@ function CoinCatch({
           numbers — Earned, Coins caught, Missed, Fees — are larger and
           bolder so they read at a glance. All information stays. */}
       <div
-        className={`${phase !== "playing" ? "hidden" : "flex"} flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
+        className={`${phase !== "playing" ? "invisible flex" : "flex"} flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
         style={{ boxShadow: "0 10px 26px rgb(2 8 18 / 0.4), 0 0 16px rgb(94 156 255 / 0.07)" }}
         aria-live="polite"
       >
@@ -8360,10 +8374,14 @@ function CoinCatch({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            phase !== "playing"
-              ? { width: "100%", height: "100%" }
-              : boardSize
-                ? { width: boardSize.w, height: boardSize.h }
+            // Dec 16, 2026: once measured, the board keeps that size in
+            // EVERY phase. The ready/done screens used to stretch it to
+            // 100% of a taller area (their HUD was hidden then), so each
+            // Start / Play again visibly shrank the board.
+            boardSize
+              ? { width: boardSize.w, height: boardSize.h }
+              : phase !== "playing"
+                ? { width: "100%", height: "100%" }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -9209,11 +9227,25 @@ function BudgetMaze({
   useEffect(() => {
     const area = boardAreaRef.current;
     if (!area) return;
+    // Dec 16, 2026: the board must never shrink mid-session. A smaller
+    // measured width is ignored unless the window itself changed size
+    // (rotation / a real resize), so a transient layout shift — HUD
+    // content wrapping taller mid-run — can't shrink the board between
+    // one play and the next.
+    let winW = window.innerWidth;
+    let winH = window.innerHeight;
+    let acceptedW = 0;
     const measure = () => {
       const rect = area.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const w = Math.max(0, Math.floor(Math.min(rect.width, rect.height * 0.78)));
       if (w <= 0) return;
+      const winChanged =
+        window.innerWidth !== winW || window.innerHeight !== winH;
+      if (!winChanged && acceptedW > 0 && w < acceptedW) return;
+      winW = window.innerWidth;
+      winH = window.innerHeight;
+      acceptedW = w;
       setBoardSize((prev) =>
         prev && prev.w === w ? prev : { w, h: Math.floor(w / 0.78) },
       );
@@ -10831,7 +10863,7 @@ function BudgetMaze({
           fell past and missed (it comes around again), plain =
           still waiting. */}
       <div
-        className={`${phase !== "playing" ? "hidden" : "flex"} flex-col gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
+        className={`${phase !== "playing" ? "invisible flex" : "flex"} flex-col gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
         style={{ boxShadow: "0 10px 26px rgb(2 8 18 / 0.4), 0 0 16px rgb(94 156 255 / 0.07)" }}
         aria-live="polite"
       >
@@ -10992,10 +11024,14 @@ function BudgetMaze({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            phase !== "playing"
-              ? { width: "100%", height: "100%" }
-              : boardSize
-                ? { width: boardSize.w, height: boardSize.h }
+            // Dec 16, 2026: once measured, the board keeps that size in
+            // EVERY phase. The ready/done screens used to stretch it to
+            // 100% of a taller area (their HUD was hidden then), so each
+            // Start / Play again visibly shrank the board.
+            boardSize
+              ? { width: boardSize.w, height: boardSize.h }
+              : phase !== "playing"
+                ? { width: "100%", height: "100%" }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -11759,11 +11795,25 @@ function BillBuster({
   useEffect(() => {
     const area = boardAreaRef.current;
     if (!area) return;
+    // Dec 16, 2026: the board must never shrink mid-session. A smaller
+    // measured width is ignored unless the window itself changed size
+    // (rotation / a real resize), so a transient layout shift — HUD
+    // content wrapping taller mid-run — can't shrink the board between
+    // one play and the next.
+    let winW = window.innerWidth;
+    let winH = window.innerHeight;
+    let acceptedW = 0;
     const measure = () => {
       const rect = area.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const w = Math.max(0, Math.floor(Math.min(rect.width, rect.height * 0.78)));
       if (w <= 0) return;
+      const winChanged =
+        window.innerWidth !== winW || window.innerHeight !== winH;
+      if (!winChanged && acceptedW > 0 && w < acceptedW) return;
+      winW = window.innerWidth;
+      winH = window.innerHeight;
+      acceptedW = w;
       setBoardSize((prev) =>
         prev && prev.w === w ? prev : { w, h: Math.floor(w / 0.78) },
       );
@@ -13477,7 +13527,7 @@ function BillBuster({
           green = paid, red = late, gold = waiting in the mailbox
           tray (tap to pay it), plain = still to come. */}
       <div
-        className={`${phase !== "playing" ? "hidden" : "flex"} flex-col gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
+        className={`${phase !== "playing" ? "invisible flex" : "flex"} flex-col gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
         style={{ boxShadow: "0 10px 26px rgb(2 8 18 / 0.4), 0 0 16px rgb(94 156 255 / 0.07)" }}
         aria-live="polite"
       >
@@ -13684,10 +13734,14 @@ function BillBuster({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            phase !== "playing"
-              ? { width: "100%", height: "100%" }
-              : boardSize
-                ? { width: boardSize.w, height: boardSize.h }
+            // Dec 16, 2026: once measured, the board keeps that size in
+            // EVERY phase. The ready/done screens used to stretch it to
+            // 100% of a taller area (their HUD was hidden then), so each
+            // Start / Play again visibly shrank the board.
+            boardSize
+              ? { width: boardSize.w, height: boardSize.h }
+              : phase !== "playing"
+                ? { width: "100%", height: "100%" }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -15200,11 +15254,25 @@ function TemptationTrip({
   useEffect(() => {
     const area = boardAreaRef.current;
     if (!area) return;
+    // Dec 16, 2026: the board must never shrink mid-session. A smaller
+    // measured width is ignored unless the window itself changed size
+    // (rotation / a real resize), so a transient layout shift — HUD
+    // content wrapping taller mid-run — can't shrink the board between
+    // one play and the next.
+    let winW = window.innerWidth;
+    let winH = window.innerHeight;
+    let acceptedW = 0;
     const measure = () => {
       const rect = area.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const w = Math.max(0, Math.floor(Math.min(rect.width, rect.height * 0.78)));
       if (w <= 0) return;
+      const winChanged =
+        window.innerWidth !== winW || window.innerHeight !== winH;
+      if (!winChanged && acceptedW > 0 && w < acceptedW) return;
+      winW = window.innerWidth;
+      winH = window.innerHeight;
+      acceptedW = w;
       setBoardSize((prev) =>
         prev && prev.w === w ? prev : { w, h: Math.floor(w / 0.78) },
       );
@@ -16311,7 +16379,7 @@ function TemptationTrip({
           slim row, then the six friends as one slim scrolling strip
           of chips (green once answered), then a thin progress bar. */}
       <div
-        className={`${phase !== "playing" ? "hidden" : "flex"} flex-col gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
+        className={`${phase !== "playing" ? "invisible flex" : "flex"} flex-col gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
         style={{ boxShadow: "0 10px 26px rgb(2 8 18 / 0.4), 0 0 16px rgb(94 156 255 / 0.07)" }}
         aria-live="polite"
       >
@@ -16503,10 +16571,14 @@ function TemptationTrip({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            phase !== "playing"
-              ? { width: "100%", height: "100%" }
-              : boardSize
-                ? { width: boardSize.w, height: boardSize.h }
+            // Dec 16, 2026: once measured, the board keeps that size in
+            // EVERY phase. The ready/done screens used to stretch it to
+            // 100% of a taller area (their HUD was hidden then), so each
+            // Start / Play again visibly shrank the board.
+            boardSize
+              ? { width: boardSize.w, height: boardSize.h }
+              : phase !== "playing"
+                ? { width: "100%", height: "100%" }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -21086,11 +21158,25 @@ function CarLotCruise({
   useEffect(() => {
     const area = boardAreaRef.current;
     if (!area) return;
+    // Dec 16, 2026: the board must never shrink mid-session. A smaller
+    // measured width is ignored unless the window itself changed size
+    // (rotation / a real resize), so a transient layout shift — HUD
+    // content wrapping taller mid-run — can't shrink the board between
+    // one play and the next.
+    let winW = window.innerWidth;
+    let winH = window.innerHeight;
+    let acceptedW = 0;
     const measure = () => {
       const rect = area.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const w = Math.max(0, Math.floor(Math.min(rect.width, rect.height * 0.78)));
       if (w <= 0) return;
+      const winChanged =
+        window.innerWidth !== winW || window.innerHeight !== winH;
+      if (!winChanged && acceptedW > 0 && w < acceptedW) return;
+      winW = window.innerWidth;
+      winH = window.innerHeight;
+      acceptedW = w;
       setBoardSize((prev) =>
         prev && prev.w === w ? prev : { w, h: Math.floor(w / 0.78) },
       );
@@ -22667,7 +22753,7 @@ function CarLotCruise({
           the shopper's checklist, a slim chip strip like Level 2's
           grocery list. Items turn green as Vonya checks them off. */}
       <div
-        className={`${phase !== "playing" ? "hidden" : "flex"} flex-col gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
+        className={`${phase !== "playing" ? "invisible flex" : "flex"} flex-col gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
         style={{ boxShadow: "0 10px 26px rgb(2 8 18 / 0.4), 0 0 16px rgb(94 156 255 / 0.07)" }}
         aria-live="polite"
       >
@@ -22824,10 +22910,14 @@ function CarLotCruise({
         <div
           className={`relative overflow-hidden rounded-[var(--radius)] border-2 border-[var(--border)] ${phase === "playing" && showBonusMoment ? "goal-flash" : ""}`}
           style={
-            phase !== "playing"
-              ? { width: "100%", height: "100%" }
-              : boardSize
-                ? { width: boardSize.w, height: boardSize.h }
+            // Dec 16, 2026: once measured, the board keeps that size in
+            // EVERY phase. The ready/done screens used to stretch it to
+            // 100% of a taller area (their HUD was hidden then), so each
+            // Start / Play again visibly shrank the board.
+            boardSize
+              ? { width: boardSize.w, height: boardSize.h }
+              : phase !== "playing"
+                ? { width: "100%", height: "100%" }
                 : { width: "min(100%, calc((100dvh - 400px) * 0.78))" }
           }
         >
@@ -27640,11 +27730,25 @@ function CreditComeback({
   useEffect(() => {
     const area = boardAreaRef.current;
     if (!area) return;
+    // Dec 16, 2026: the board must never shrink mid-session. A smaller
+    // measured width is ignored unless the window itself changed size
+    // (rotation / a real resize), so a transient layout shift — HUD
+    // content wrapping taller mid-run — can't shrink the board between
+    // one play and the next.
+    let winW = window.innerWidth;
+    let winH = window.innerHeight;
+    let acceptedW = 0;
     const measure = () => {
       const rect = area.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const w = Math.max(0, Math.floor(Math.min(rect.width, rect.height * 0.78)));
       if (w <= 0) return;
+      const winChanged =
+        window.innerWidth !== winW || window.innerHeight !== winH;
+      if (!winChanged && acceptedW > 0 && w < acceptedW) return;
+      winW = window.innerWidth;
+      winH = window.innerHeight;
+      acceptedW = w;
       setBoardSize((prev) =>
         prev && prev.w === w ? prev : { w, h: Math.floor(w / 0.78) },
       );
@@ -28984,7 +29088,7 @@ function CreditComeback({
           level's visual theme — as a wide bar under them, with the
           goal flagged. Strikes and good moves stay visible. */}
       <div
-        className={`${phase !== "playing" ? "hidden" : "flex"} flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
+        className={`${phase !== "playing" ? "invisible flex" : "flex"} flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
         style={{ boxShadow: "0 10px 26px rgb(2 8 18 / 0.4), 0 0 16px rgb(94 156 255 / 0.07)" }}
         aria-live="polite"
       >
@@ -29106,11 +29210,15 @@ function CreditComeback({
               ? // The cover and the end screen stand on their own:
                 // whenever a run isn't live, the panel takes the
                 // whole board area (much taller than the 0.78-aspect
-                // board) and the HUD above hides, so the cover's
-                // Start button — and later the congratulations, the
-                // run's results, and the Play Again / How to Play /
-                // Roadmap buttons — all fit on one screen, no
-                // scrolling inside a small board to reach them.
+                // board), so the cover's Start button — and later the
+                // congratulations, the run's results, and the Play
+                // Again / How to Play / Roadmap buttons — all fit on
+                // one screen, no scrolling inside a small board to
+                // reach them. (Dec 16, 2026: the HUD above now keeps
+                // its space in every phase instead of hiding, so the
+                // board area — and the measured board inside it — is
+                // the same size in every phase, and Start / Play
+                // again no longer shrinks the board.)
                 { width: "100%", height: "100%" }
               : boardSize
                 ? { width: boardSize.w, height: boardSize.h }
@@ -29863,11 +29971,25 @@ function GrowYourMoney({
   useEffect(() => {
     const area = boardAreaRef.current;
     if (!area) return;
+    // Dec 16, 2026: the board must never shrink mid-session. A smaller
+    // measured width is ignored unless the window itself changed size
+    // (rotation / a real resize), so a transient layout shift — HUD
+    // content wrapping taller mid-run — can't shrink the board between
+    // one play and the next.
+    let winW = window.innerWidth;
+    let winH = window.innerHeight;
+    let acceptedW = 0;
     const measure = () => {
       const rect = area.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const w = Math.max(0, Math.floor(Math.min(rect.width, rect.height * 0.78)));
       if (w <= 0) return;
+      const winChanged =
+        window.innerWidth !== winW || window.innerHeight !== winH;
+      if (!winChanged && acceptedW > 0 && w < acceptedW) return;
+      winW = window.innerWidth;
+      winH = window.innerHeight;
+      acceptedW = w;
       setBoardSize((prev) =>
         prev && prev.w === w ? prev : { w, h: Math.floor(w / 0.78) },
       );
@@ -31233,7 +31355,7 @@ function GrowYourMoney({
           meter — the level's visual theme — as a wide bar under
           them. Strikes and good catches stay visible. */}
       <div
-        className={`${phase !== "playing" ? "hidden" : "flex"} flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
+        className={`${phase !== "playing" ? "invisible flex" : "flex"} flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5`}
         style={{ boxShadow: "0 10px 26px rgb(2 8 18 / 0.4), 0 0 16px rgb(94 156 255 / 0.07)" }}
         aria-live="polite"
       >
@@ -31325,11 +31447,15 @@ function GrowYourMoney({
               ? // The cover and the end screen stand on their own:
                 // whenever a run isn't live, the panel takes the
                 // whole board area (much taller than the 0.78-aspect
-                // board) and the HUD above hides, so the cover's
-                // Start button — and later the congratulations, the
-                // run's results, and the Play Again / How to Play /
-                // Roadmap buttons — all fit on one screen, no
-                // scrolling inside a small board to reach them.
+                // board), so the cover's Start button — and later the
+                // congratulations, the run's results, and the Play
+                // Again / How to Play / Roadmap buttons — all fit on
+                // one screen, no scrolling inside a small board to
+                // reach them. (Dec 16, 2026: the HUD above now keeps
+                // its space in every phase instead of hiding, so the
+                // board area — and the measured board inside it — is
+                // the same size in every phase, and Start / Play
+                // again no longer shrinks the board.)
                 { width: "100%", height: "100%" }
               : boardSize
                 ? { width: boardSize.w, height: boardSize.h }
