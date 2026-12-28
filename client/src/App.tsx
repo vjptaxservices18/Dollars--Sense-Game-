@@ -423,7 +423,9 @@ type View =
   | "shop"
   | "terms"
   | "settings"
-  | "owner";
+  | "owner"
+  | "fundraiser"
+  | "orgdash";
 
 const PLAYER_KEY_STORAGE = "ds-game-player-key";
 // Public-launch accounts: the session token for the signed-in email
@@ -435,6 +437,13 @@ const SESSION_TOKEN_STORAGE = "ds-game-session-token";
 // kept here until the gift is claimed or the card is dismissed, so
 // it survives the cover screen and the account sign-in reload.
 const INVITE_STORAGE = "ds-game-invite-code";
+// Fundraisers: an org link slug (?fund=…), a gift link token
+// (?gift=…), and an org dashboard token (?org=…) are kept the same
+// way — captured from the URL once, cleaned off it, and held until
+// used or dismissed.
+const FUND_SLUG_STORAGE = "ds-game-fund-slug";
+const FUND_GIFT_STORAGE = "ds-game-fund-gift-token";
+const FUND_ORG_STORAGE = "ds-game-fund-org-token";
 
 function getPlayerKey(): string {
   try {
@@ -2790,6 +2799,1098 @@ function FriendsSection({
 }
 
 // ---------------------------------------------------------------------------
+// Fundraisers (Dec 28, 2026) — organizations raise money with the
+// game: a section in the Vault carries the purpose, the earnings
+// breakdown, the instructions, and the application; Vonya approves
+// applications (admin panel in Owner settings); an approved org
+// gets a special link (?fund=SLUG) with a 10-day window and earns
+// 50% of purchases and Just Give donations through it; buyers can
+// gift their coins onward with a gift link (?gift=TOKEN); the org
+// follows along on a private dashboard (?org=TOKEN).
+// ---------------------------------------------------------------------------
+
+const FUND_DISCLAIMER =
+  "Disclaimer: Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid 5–7 business days after your fundraiser ends, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
+
+const fundMoney = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+type FundSupporter = {
+  name: string | null;
+  message: string | null;
+  kind: "pack" | "give";
+  packKey: string | null;
+  coins: number;
+  amountCents: number;
+  createdAt: string;
+};
+
+const FUND_PACK_LABELS: Record<string, string> = {
+  fund1200: "1,200 coins",
+  fund2750: "2,750 coins",
+  fund7500: "7,500 coins",
+};
+
+function SupporterWall({ supporters }: { supporters: FundSupporter[] }) {
+  if (supporters.length === 0) {
+    return (
+      <p className="text-sm text-[var(--dim)]">
+        No supporters yet — the first one is on their way. 💛
+      </p>
+    );
+  }
+  return (
+    <ul className="flex flex-col gap-2">
+      {supporters.map((s, i) => (
+        <li
+          key={`${s.createdAt}-${i}`}
+          className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2.5"
+        >
+          <p className="text-sm">
+            <strong className="font-bold">{s.name ?? "Anonymous supporter"}</strong>{" "}
+            <span className="text-[var(--dim)]">
+              · {s.kind === "give" ? `gave ${fundMoney(s.amountCents)}` : `bought ${FUND_PACK_LABELS[s.packKey ?? ""] ?? "coins"} (${fundMoney(s.amountCents)})`}
+            </span>
+          </p>
+          {s.message && (
+            <p className="mt-0.5 text-sm italic text-[var(--text)]">“{s.message}”</p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// The Vault section: purpose, the 10-players earnings breakdown,
+// how it works, pass-it-on, the instructions, the application
+// form, and the disclaimer — in Vonya's approved wording.
+function FundraiserSection({ playerKey }: { playerKey: string }) {
+  const [orgName, setOrgName] = useState("");
+  const [orgType, setOrgType] = useState<"nonprofit" | "school" | "other">("nonprofit");
+  const [ein, setEin] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [payoutMethod, setPayoutMethod] = useState<"bank" | "check" | "zelle">("bank");
+  const [payoutDetail, setPayoutDetail] = useState("");
+  const [agrees, setAgrees] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = useMutation({
+    mutationFn: async () =>
+      await api.submitFundraiserApplication({
+        playerKey,
+        orgName: orgName.trim(),
+        orgType,
+        ein: ein.trim() ? ein.trim() : undefined,
+        contactName: contactName.trim(),
+        email: email.trim(),
+        phone: phone.trim() ? phone.trim() : undefined,
+        payoutMethod,
+        payoutDetail: payoutDetail.trim() ? payoutDetail.trim() : undefined,
+        agreesTerms: agrees,
+      }),
+    onSuccess: (res) => {
+      if (res.ok) {
+        setSent(true);
+        setError(null);
+        sfxWin();
+      } else {
+        setError(res.error);
+      }
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "That application didn't go through — please try again."),
+  });
+  useStuckSaveWatchdog(submit.isPending, () => {
+    submit.reset();
+    setError(STUCK_SAVE_MESSAGE);
+  });
+
+  const inputCls =
+    "mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[var(--text)]";
+  const labelCls = "block text-sm font-semibold";
+
+  return (
+    <VaultFold title="🤝 Fundraisers" hint="Raise money for your organization">
+      <p className="font-display text-base font-bold">Why this fundraiser exists</p>
+      <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+        Dollars &amp; Sense was created to teach financial literacy in a way
+        that&rsquo;s fun, honest, and shame-free — how to set goals, save smart,
+        grow wealth, and build a legacy. When your organization fundraises with
+        us, every coin purchased helps fund{" "}
+        <strong className="text-[var(--text)]">free financial-literacy workshops in the community</strong>{" "}
+        and supports the nonprofits, schools, and organizations doing this work.
+        Your players learn real money skills while they play — and your
+        organization earns while they do.
+      </p>
+
+      <p className="font-display mt-4 text-base font-bold">
+        What could your organization earn?
+      </p>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        You earn <strong className="text-[var(--text)]">50% of every purchase</strong>{" "}
+        made through your link. Just 10 players can add up:
+      </p>
+      <ul className="mt-2 flex flex-col gap-1.5 text-sm">
+        <li className="flex items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2">
+          <span>10 players buy the $9.99 pack</span>
+          <strong>you earn $50.00</strong>
+        </li>
+        <li className="flex items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2">
+          <span>10 players buy the $19.99 pack</span>
+          <strong>you earn $100.00</strong>
+        </li>
+        <li className="flex items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2">
+          <span>10 players buy the $50 pack</span>
+          <strong>you earn $250.00</strong>
+        </li>
+      </ul>
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        Real-life mix: 5 at $9.99, 3 at $19.99, and 2 at $50 ={" "}
+        <strong className="text-[var(--text)]">$105.00 from just 10 players.</strong>{" "}
+        “Just Give” donations through your link earn you 50% too.
+      </p>
+
+      <p className="font-display mt-4 text-base font-bold">How it works</p>
+      <ol className="mt-1 list-decimal flex-col gap-1 pl-5 text-sm text-[var(--dim)]">
+        <li>Apply below — organizations only (nonprofits, schools, community organizations).</li>
+        <li>We approve your organization and send your special link.</li>
+        <li>Send your link to at least 10 people.</li>
+        <li>You earn 50% of everything they spend.</li>
+      </ol>
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        <strong className="text-[var(--text)]">Want to earn more? Pass it on! 🔗</strong>{" "}
+        Every player who joins through your link can pass the link on to 10 more
+        players — and everything those new players spend counts for your
+        organization too. The more the link travels, the more your organization
+        earns, and the more people learn money skills along the way.
+      </p>
+
+      <p className="font-display mt-4 text-base font-bold">
+        How your fundraiser ends &amp; how you get paid
+      </p>
+      <ul className="mt-1 list-disc flex-col gap-1 pl-5 text-sm text-[var(--dim)]">
+        <li>Your special link is active for <strong className="text-[var(--text)]">10 days</strong>. When it expires, your fundraiser is over.</li>
+        <li>Your funds are paid out <strong className="text-[var(--text)]">within 5–7 business days</strong> after your fundraiser ends, the way you chose on your application: transfer to the bank account on file, a check by mail, or Zelle.</li>
+        <li><strong className="text-[var(--text)]">Business accounts only</strong> — no personal accounts accepted. The name on the account must match your organization.</li>
+      </ul>
+
+      <p className="font-display mt-4 text-base font-bold">Apply for a fundraiser</p>
+      {sent ? (
+        <div className="mt-2 rounded-2xl border border-[var(--mint)] bg-[var(--mint)]/10 p-4" role="status">
+          <p className="font-semibold text-[var(--text)]">
+            🎉 Application received! We&rsquo;ll review it and email your
+            organization at the address you gave us. Once approved, your
+            special link starts its 10 days.
+          </p>
+        </div>
+      ) : (
+        <form
+          className="mt-2 flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit.mutate();
+          }}
+        >
+          <label className={labelCls}>
+            Organization name
+            <input className={inputCls} value={orgName} onChange={(e) => setOrgName(e.target.value)} required minLength={2} maxLength={120} aria-label="Organization name" />
+          </label>
+          <label className={labelCls}>
+            Organization type
+            <select className={inputCls} value={orgType} onChange={(e) => setOrgType(e.target.value as "nonprofit" | "school" | "other")} aria-label="Organization type">
+              <option value="nonprofit">Nonprofit</option>
+              <option value="school">School</option>
+              <option value="other">Other organization</option>
+            </select>
+          </label>
+          <label className={labelCls}>
+            EIN <span className="font-normal text-[var(--dim)]">(optional — helps us verify nonprofits)</span>
+            <input className={inputCls} value={ein} onChange={(e) => setEin(e.target.value)} maxLength={20} aria-label="EIN (optional)" />
+          </label>
+          <label className={labelCls}>
+            Your name (contact person)
+            <input className={inputCls} value={contactName} onChange={(e) => setContactName(e.target.value)} required minLength={2} maxLength={80} aria-label="Contact person name" />
+          </label>
+          <label className={labelCls}>
+            Email
+            <input className={inputCls} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required maxLength={120} aria-label="Contact email" />
+          </label>
+          <label className={labelCls}>
+            Phone <span className="font-normal text-[var(--dim)]">(optional)</span>
+            <input className={inputCls} type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} aria-label="Phone (optional)" />
+          </label>
+          <fieldset>
+            <legend className="text-sm font-semibold">
+              How would you like to receive your funds when your 10-day fundraiser ends?
+            </legend>
+            <div className="mt-1 flex flex-col gap-1.5 text-sm">
+              {(
+                [
+                  ["bank", "Bank transfer — business account on file"],
+                  ["check", "Check by mail"],
+                  ["zelle", "Zelle — to my business account"],
+                ] as const
+              ).map(([value, label]) => (
+                <label key={value} className="flex items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2">
+                  <input
+                    type="radio"
+                    name="fund-payout"
+                    checked={payoutMethod === value}
+                    onChange={() => setPayoutMethod(value)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+              Business accounts only. No personal accounts accepted — the account
+              name must match your organization.
+            </p>
+          </fieldset>
+          <label className={labelCls}>
+            {payoutMethod === "check"
+              ? "Mailing address for the check"
+              : payoutMethod === "zelle"
+                ? "Zelle email or phone (business account)"
+                : "Business bank name + last 4 of the account"}
+            <input className={inputCls} value={payoutDetail} onChange={(e) => setPayoutDetail(e.target.value)} maxLength={300} aria-label="Payout details" />
+          </label>
+          <label className="flex items-start gap-2 text-sm text-[var(--dim)]">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={agrees}
+              onChange={(e) => setAgrees(e.target.checked)}
+              aria-label="I agree to the fundraiser terms"
+            />
+            <span>
+              I agree: our fundraiser link is active for 10 days; we earn 50% of
+              purchases and donations through it; funds are paid 5–7 business
+              days after it ends by the method above, to a business account in
+              our organization&rsquo;s name.
+            </span>
+          </label>
+          {error && (
+            <p className="font-semibold text-[var(--danger)]" role="alert">
+              {error}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={submit.isPending}
+            className="rounded-full bg-[var(--accent)] px-6 py-3.5 font-display font-bold text-[var(--accent-ink)] disabled:opacity-50"
+          >
+            {submit.isPending ? "Sending…" : "Submit application"}
+          </button>
+        </form>
+      )}
+      <p className="mt-4 text-xs leading-relaxed text-[var(--dim)]">{FUND_DISCLAIMER}</p>
+      <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+        Proudly brought to you by VJP Tax &amp; Financial Services
+      </p>
+    </VaultFold>
+  );
+}
+
+// The organization's public fundraiser page (?fund=SLUG): branded
+// header, the packs, Just Give, optional supporter name/message,
+// gift-the-coins, pass-it-on sharing, and the supporter wall.
+function FundraiserOrgPage({
+  playerKey,
+  slug,
+  go,
+}: {
+  playerKey: string;
+  slug: string;
+  go: (v: View) => void;
+}) {
+  const queryClient = useQueryClient();
+  const page = useQuery({
+    queryKey: ["fundraiser-page", playerKey, slug],
+    queryFn: () => api.getFundraiserPage({ playerKey, slug }),
+  });
+  const [name, setName] = useState("");
+  const [message, setMessage] = useState("");
+  const [asGift, setAsGift] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [giftReady, setGiftReady] = useState<{ token: string; stripeUrl: string | null } | null>(null);
+  const [copied, setCopied] = useState<"share" | "gift" | null>(null);
+
+  const orgLink = `${window.location.origin}/?fund=${slug}`;
+
+  const share = useMutation({
+    mutationFn: async () => await api.recordFundraiserShare({ playerKey, slug }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["fundraiser-page", playerKey, slug] });
+    },
+  });
+  const copyText = (text: string, which: "share" | "gift") => {
+    const done = () => {
+      setCopied(which);
+      setTimeout(() => setCopied(null), 2500);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(done, () => setCopied(null));
+    } else {
+      setCopied(null);
+    }
+    if (which === "share") share.mutate();
+  };
+
+  const checkout = useMutation({
+    mutationFn: async (args: { kind: "pack" | "give"; packKey?: "fund1200" | "fund2750" | "fund7500" }) =>
+      await api.createFundraiserCheckout({
+        playerKey,
+        slug,
+        kind: args.kind,
+        packKey: args.packKey,
+        gift: args.kind === "pack" && asGift,
+        supporterName: name.trim() ? name.trim() : undefined,
+        message: message.trim() ? message.trim() : undefined,
+      }),
+    onSuccess: (res, args) => {
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      setError(null);
+      if (args.kind === "pack" && asGift && res.giftToken) {
+        setGiftReady({ token: res.giftToken, stripeUrl: res.stripeUrl });
+        return;
+      }
+      if (res.stripeUrl) {
+        window.location.assign(res.stripeUrl);
+      } else {
+        setNote(
+          "Checkout opening soon — this option is being wired up. Thank you for your patience! 💛",
+        );
+      }
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
+  useStuckSaveWatchdog(checkout.isPending, () => {
+    checkout.reset();
+    setError(STUCK_SAVE_MESSAGE);
+  });
+
+  const data = page.data;
+  return (
+    <div className="flex flex-col gap-4">
+      <button
+        type="button"
+        onClick={() => go("home")}
+        className="self-start rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--dim)]"
+      >
+        ← Game home
+      </button>
+      {page.isPending && <p className="text-[var(--dim)]">Loading this fundraiser…</p>}
+      {page.isError && (
+        <p className="font-semibold text-[var(--danger)]">
+          This fundraiser couldn&rsquo;t load just now.{" "}
+          <button type="button" onClick={() => void page.refetch()} className="underline">
+            Try again
+          </button>
+        </p>
+      )}
+      {data && !data.found && (
+        <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 text-center">
+          <p className="font-display text-xl font-black">Hmm — that link doesn&rsquo;t match a fundraiser</p>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Please check the link and try again, or ask the organization for a
+            fresh copy of it.
+          </p>
+        </section>
+      )}
+      {data?.found && (
+        <>
+          <section className="rounded-[var(--radius)] border-2 border-[var(--accent)] bg-[var(--surface)] p-5 text-center">
+            <p className="text-xs font-bold tracking-widest text-[var(--dim)]">
+              🎉 YOU&rsquo;RE INVITED TO SUPPORT
+            </p>
+            <h2 className="font-display mt-1 text-2xl font-black">{data.orgName}</h2>
+            <p className="mt-1 text-sm font-semibold text-[var(--accent)]">
+              Proudly brought to you by VJP Tax &amp; Financial Services
+            </p>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+              Every coin purchased here teaches real money skills — and{" "}
+              <strong className="text-[var(--text)]">50% goes to {data.orgName}</strong>{" "}
+              to support financial literacy in our community.
+            </p>
+            {data.status === "active" ? (
+              <p className="mt-2 inline-flex rounded-full bg-[var(--mint)]/15 px-4 py-1.5 text-sm font-bold text-[var(--mint)]">
+                ⏳ {data.daysLeft} {data.daysLeft === 1 ? "day" : "days"} left · {data.playersJoined}{" "}
+                {data.playersJoined === 1 ? "player" : "players"} joined
+              </p>
+            ) : (
+              <p className="mt-2 inline-flex rounded-full bg-[var(--surface-2)] px-4 py-1.5 text-sm font-bold text-[var(--dim)]">
+                This fundraiser has ended — thank you to everyone who supported it! 💛
+              </p>
+            )}
+          </section>
+
+          {data.status === "active" && (
+            <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+              <h3 className="font-display text-lg font-bold">Support with coins — or just give</h3>
+              <div className="mt-3 grid gap-2">
+                <label className="block text-sm font-semibold">
+                  Your name <span className="font-normal text-[var(--dim)]">(optional — blank means anonymous)</span>
+                  <input
+                    className="mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[var(--text)]"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    maxLength={40}
+                    aria-label="Your name (optional)"
+                  />
+                </label>
+                <label className="block text-sm font-semibold">
+                  Leave a message <span className="font-normal text-[var(--dim)]">(optional)</span>
+                  <input
+                    className="mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[var(--text)]"
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    maxLength={140}
+                    placeholder="Cheering you on!"
+                    aria-label="Leave a message (optional)"
+                  />
+                </label>
+                <label className="flex items-center gap-2 text-sm font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={asGift}
+                    onChange={(e) => setAsGift(e.target.checked)}
+                    aria-label="Gift these coins to a friend"
+                  />
+                  🎁 Gift the coins — send them to a friend with a gift link
+                </label>
+              </div>
+
+              {giftReady ? (
+                <div className="mt-3 rounded-2xl border border-[var(--mint)] bg-[var(--mint)]/10 p-4" role="status">
+                  <p className="font-semibold text-[var(--text)]">
+                    🎁 Your gift link is ready! Send it to your friend — the coins
+                    land in their wallet the moment they claim, once your payment
+                    completes.
+                  </p>
+                  <p className="mt-2 break-all rounded-xl bg-[var(--bg)] px-3 py-2 text-sm select-all">
+                    {`${window.location.origin}/?gift=${giftReady.token}`}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => copyText(`${window.location.origin}/?gift=${giftReady.token}`, "gift")}
+                      className="rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold"
+                    >
+                      {copied === "gift" ? "Copied! ✓" : "Copy gift link"}
+                    </button>
+                    {giftReady.stripeUrl && (
+                      <a
+                        href={giftReady.stripeUrl}
+                        className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-black text-[var(--accent-ink)]"
+                      >
+                        Continue to payment →
+                      </a>
+                    )}
+                  </div>
+                  {!giftReady.stripeUrl && (
+                    <p className="mt-2 text-sm text-[var(--dim)]">
+                      Checkout for this pack is opening soon — your gift link will
+                      activate as soon as payment can complete.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-3 flex flex-col gap-2">
+                  {data.packs.map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      disabled={checkout.isPending}
+                      onClick={() =>
+                        checkout.mutate({
+                          kind: "pack",
+                          packKey: p.key as "fund1200" | "fund2750" | "fund7500",
+                        })
+                      }
+                      aria-label={`Buy ${p.coins.toLocaleString()} coins for ${fundMoney(p.priceCents)} to support ${data.orgName}`}
+                      className="flex items-center justify-between rounded-2xl border border-[var(--accent)]/60 bg-[var(--accent)]/10 px-4 py-3 text-left disabled:opacity-50"
+                    >
+                      <span className="font-display font-black">
+                        🪙 {p.coins.toLocaleString()} coins
+                      </span>
+                      <span className="text-sm font-bold">
+                        {fundMoney(p.priceCents)} · {data.orgName} earns {fundMoney(Math.round(p.priceCents / 2))}
+                        {!p.hasLink && <span className="text-[var(--dim)]"> · opening soon</span>}
+                      </span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={checkout.isPending}
+                    onClick={() => checkout.mutate({ kind: "give" })}
+                    aria-label={`Just Give — donate any amount to support ${data.orgName}`}
+                    className="flex items-center justify-between rounded-2xl border border-[var(--mint)]/60 bg-[var(--mint)]/10 px-4 py-3 text-left disabled:opacity-50"
+                  >
+                    <span className="font-display font-black">💛 Just Give</span>
+                    <span className="text-sm font-bold">
+                      Any amount · {data.orgName} earns 50%
+                      {!data.giveHasLink && <span className="text-[var(--dim)]"> · opening soon</span>}
+                    </span>
+                  </button>
+                </div>
+              )}
+              {note && (
+                <p className="mt-2 font-semibold text-[var(--mint)]" role="status">
+                  {note}
+                </p>
+              )}
+              {error && (
+                <p className="mt-2 font-semibold text-[var(--danger)]" role="alert">
+                  {error}
+                </p>
+              )}
+              <p className="mt-3 text-xs text-[var(--dim)]">
+                Secure checkout by Stripe. Coins land in your wallet as soon as
+                your payment completes (gift coins wait on the gift link for your
+                friend).
+              </p>
+            </section>
+          )}
+
+          <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+            <h3 className="font-display text-lg font-bold">Pass it on 🔗</h3>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Share this link with 10 more players — everything they spend counts
+              for {data.orgName} too.
+            </p>
+            <p className="mt-2 break-all rounded-xl bg-[var(--bg)] px-3 py-2 text-sm select-all">{orgLink}</p>
+            <button
+              type="button"
+              onClick={() => copyText(orgLink, "share")}
+              className="mt-2 rounded-full bg-[var(--accent)] px-5 py-2.5 font-display text-sm font-black text-[var(--accent-ink)]"
+            >
+              {copied === "share" ? "Copied! ✓" : "Copy the fundraiser link"}
+            </button>
+          </section>
+
+          <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+            <h3 className="font-display text-lg font-bold">💛 Supporter wall</h3>
+            <div className="mt-2">
+              <SupporterWall supporters={data.supporters} />
+            </div>
+          </section>
+
+          <p className="text-xs leading-relaxed text-[var(--dim)]">{FUND_DISCLAIMER}</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+// The organization's private dashboard (?org=TOKEN): live totals,
+// purchases by pack, supporter names and messages, and — once the
+// 10 days are up — the end-of-fundraiser payout summary.
+function FundraiserDashboardPage({
+  token,
+  go,
+}: {
+  token: string;
+  go: (v: View) => void;
+}) {
+  const dash = useQuery({
+    queryKey: ["fundraiser-dashboard", token],
+    queryFn: () => api.getFundraiserDashboard({ token }),
+  });
+  const data = dash.data;
+  const payoutLabel =
+    data?.payoutMethod === "check"
+      ? "a check by mail"
+      : data?.payoutMethod === "zelle"
+        ? "Zelle to your business account"
+        : "bank transfer to the account on file";
+  return (
+    <div className="flex flex-col gap-4">
+      <button
+        type="button"
+        onClick={() => go("home")}
+        className="self-start rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--dim)]"
+      >
+        ← Game home
+      </button>
+      {dash.isPending && <p className="text-[var(--dim)]">Loading your dashboard…</p>}
+      {dash.isError && (
+        <p className="font-semibold text-[var(--danger)]">
+          The dashboard couldn&rsquo;t load just now.{" "}
+          <button type="button" onClick={() => void dash.refetch()} className="underline">
+            Try again
+          </button>
+        </p>
+      )}
+      {data && !data.found && (
+        <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 text-center">
+          <p className="font-display text-xl font-black">That dashboard link doesn&rsquo;t match</p>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Please use the exact dashboard link from your approval email.
+          </p>
+        </section>
+      )}
+      {data?.found && (
+        <>
+          <section className="rounded-[var(--radius)] border-2 border-[var(--accent)] bg-[var(--surface)] p-5 text-center">
+            <p className="text-xs font-bold tracking-widest text-[var(--dim)]">
+              🤝 FUNDRAISER DASHBOARD
+            </p>
+            <h2 className="font-display mt-1 text-2xl font-black">{data.orgName}</h2>
+            <p className="mt-1 text-sm font-semibold text-[var(--accent)]">
+              Proudly brought to you by VJP Tax &amp; Financial Services
+            </p>
+            {data.status === "active" ? (
+              <p className="mt-2 inline-flex rounded-full bg-[var(--mint)]/15 px-4 py-1.5 text-sm font-bold text-[var(--mint)]">
+                ⏳ {data.daysLeft} {data.daysLeft === 1 ? "day" : "days"} left to raise
+              </p>
+            ) : (
+              <div className="mt-3 rounded-2xl border border-[var(--mint)] bg-[var(--mint)]/10 p-4" role="status">
+                <p className="font-display text-lg font-black">Your fundraiser is over 🎉</p>
+                <p className="mt-1 text-sm font-semibold text-[var(--text)]">
+                  Your payout of {fundMoney(data.earningsCents)} is on its way
+                  within 5–7 business days, by {payoutLabel}. Thank you for
+                  spreading financial literacy with us!
+                </p>
+              </div>
+            )}
+          </section>
+
+          <section className="grid grid-cols-2 gap-2">
+            {[
+              ["💰 You earned", fundMoney(data.earningsCents)],
+              ["🧾 Total raised", fundMoney(data.grossCents)],
+              ["🎮 Players joined", String(data.playersJoined)],
+              ["🔗 Pass-it-on shares", String(data.shares)],
+              ["🛒 Purchases", String(data.purchaseCount)],
+              ["💛 Just Give gifts", fundMoney(data.giveCents)],
+            ].map(([label, value]) => (
+              <div
+                key={label}
+                className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-center"
+              >
+                <p className="text-xs font-bold text-[var(--dim)]">{label}</p>
+                <p className="font-display mt-0.5 text-xl font-black">{value}</p>
+              </div>
+            ))}
+          </section>
+
+          <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+            <h3 className="font-display text-lg font-bold">Purchases by pack</h3>
+            <ul className="mt-2 flex flex-col gap-1.5 text-sm">
+              {data.byPack.map((p) => (
+                <li
+                  key={p.packKey}
+                  className="flex items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2"
+                >
+                  <span>
+                    🪙 {p.coins.toLocaleString()} coins · {fundMoney(p.priceCents)}
+                  </span>
+                  <strong>
+                    {p.count} sold · {fundMoney(p.grossCents)}
+                  </strong>
+                </li>
+              ))}
+            </ul>
+            {data.slug && (
+              <p className="mt-3 text-sm text-[var(--dim)]">
+                Your fundraiser link:{" "}
+                <span className="break-all font-semibold text-[var(--text)]">
+                  {`${window.location.origin}/?fund=${data.slug}`}
+                </span>
+              </p>
+            )}
+          </section>
+
+          <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+            <h3 className="font-display text-lg font-bold">💛 Your supporters</h3>
+            <div className="mt-2">
+              <SupporterWall supporters={data.supporters} />
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Fundraiser gift card — what a friend sees when they open a gift
+// link (?gift=TOKEN): the coins a supporter bought for them,
+// claimable once the payment has landed.
+function FundraiserGiftHost({
+  playerKey,
+  token,
+  onClose,
+}: {
+  playerKey: string;
+  token: string;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const preview = useQuery({
+    queryKey: ["fundraiser-gift-preview", playerKey, token],
+    queryFn: () => api.previewFundraiserGift({ playerKey, token }),
+    retry: false,
+  });
+  const [claimedCoins, setClaimedCoins] = useState<number | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const claim = useMutation({
+    mutationFn: async () => await api.claimFundraiserGift({ playerKey, token }),
+    onSuccess: (res) => {
+      if (res.ok) {
+        setClaimedCoins(res.coins);
+        sfxWin();
+      } else {
+        setRefused(res.state);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["game-state", playerKey] });
+    },
+  });
+  const state = claimedCoins != null ? "claimed" : (refused ?? preview.data?.state ?? null);
+  const orgName = preview.data?.orgName ?? "an organization";
+  const coins = claimedCoins ?? preview.data?.coins ?? 0;
+  return (
+    <div
+      className="fixed inset-0 z-[88] flex items-center justify-center bg-black/60 p-5"
+      role="dialog"
+      aria-modal="true"
+      aria-label="A friend sent you gift coins"
+    >
+      <div
+        className="w-full max-w-sm rounded-[24px] border-2 border-[var(--accent)] bg-[#0b2148] p-5 text-center"
+        style={{ boxShadow: "0 18px 44px rgb(2 8 18 / 0.65)" }}
+      >
+        {preview.isPending && !state && (
+          <p className="text-base font-semibold text-[var(--text)]" role="status">
+            Checking your gift… 🎁
+          </p>
+        )}
+        {preview.isError && !state && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎁 One moment</p>
+            <p className="mt-3 text-base font-semibold text-[var(--text)]">
+              We couldn&rsquo;t check that gift just now. Your coins and progress are safe.
+            </p>
+            <button
+              type="button"
+              onClick={() => void preview.refetch()}
+              className="mt-4 rounded-full bg-[var(--accent)] px-6 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-2 block w-full py-1 text-sm font-bold text-[var(--dim)]"
+            >
+              Not now
+            </button>
+          </>
+        )}
+        {state === "claimable" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎁 Coins for you!</p>
+            <p className="mt-3 text-lg font-semibold leading-relaxed text-[var(--text)]">
+              A supporter of <strong>{orgName}</strong> gifted you{" "}
+              <strong className="text-[var(--accent)]">{coins.toLocaleString()} coins</strong>{" "}
+              to play and learn with.
+            </p>
+            <button
+              type="button"
+              disabled={claim.isPending}
+              onClick={() => claim.mutate()}
+              aria-label={`Claim ${coins} gift coins`}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)] disabled:opacity-60"
+            >
+              {claim.isPending ? "Adding…" : "Claim my coins 🎁"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-2 block w-full py-1 text-sm font-bold text-[var(--dim)]"
+            >
+              Not now
+            </button>
+          </>
+        )}
+        {state === "claimed" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎉 They&rsquo;re yours!</p>
+            <p className="mt-3 text-lg font-semibold leading-relaxed text-[var(--text)]">
+              {coins.toLocaleString()} coins are in your wallet. Enjoy the game —
+              and thank you for supporting {orgName}!
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Start playing
+            </button>
+          </>
+        )}
+        {state === "awaiting-payment" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎁 Almost there</p>
+            <p className="mt-3 text-base font-semibold leading-relaxed text-[var(--text)]">
+              This gift is still waiting for its payment to complete. Check back
+              in a little while — your {coins.toLocaleString()} coins will be
+              ready to claim right here.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Okay
+            </button>
+          </>
+        )}
+        {state === "already-claimed" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎁 Already claimed</p>
+            <p className="mt-3 text-base font-semibold leading-relaxed text-[var(--text)]">
+              This gift link has already been claimed. Each gift can only land
+              in one wallet.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Okay
+            </button>
+          </>
+        )}
+        {state === "not-found" && (
+          <>
+            <p className="font-arcade text-2xl text-[var(--accent)]">🎁 Hmm</p>
+            <p className="mt-3 text-base font-semibold leading-relaxed text-[var(--text)]">
+              That gift link doesn&rsquo;t match any gift. Ask your friend to
+              copy it again from their fundraiser page.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-4 rounded-full bg-[var(--accent)] px-7 py-3 font-display text-base font-black text-[var(--accent-ink)]"
+            >
+              Okay
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Owner-only fundraiser admin: Vonya's approval view. Lives under
+// Owner settings; gated by the admin code she sets there.
+function FundraiserAdmin() {
+  const queryClient = useQueryClient();
+  const [code, setCode] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("ds-game-fund-admin-code") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [codeInput, setCodeInput] = useState("");
+  const admin = useQuery({
+    queryKey: ["fundraiser-admin", code],
+    queryFn: () => api.getFundraiserAdmin({ adminCode: code }),
+    enabled: code.length > 0,
+  });
+  const [note, setNote] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const review = useMutation({
+    mutationFn: async (args: { id: number; decision: "approve" | "decline" }) =>
+      await api.reviewFundraiserApplication({
+        adminCode: code,
+        applicationId: args.id,
+        decision: args.decision,
+      }),
+    onSuccess: (res) => {
+      if (res.ok) {
+        setNote(
+          res.slug
+            ? `Approved! Their link is live for 10 days: ${window.location.origin}/?fund=${res.slug}`
+            : "Done.",
+        );
+      } else {
+        setNote(res.error ?? "That didn't go through.");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["fundraiser-admin", code] });
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
+  const copyText = (text: string, id: string) => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => {
+          setCopiedId(id);
+          setTimeout(() => setCopiedId(null), 2500);
+        },
+        () => setCopiedId(null),
+      );
+    }
+  };
+  return (
+    <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+      <h3 className="font-display text-lg font-bold">🤝 Fundraiser applications</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Approve an organization and its special link goes live for 10 days, with
+        a private dashboard link to send them. This view is protected by the
+        admin code in the settings above (the “Fundraiser admin code” field) —
+        set one there first if you haven&rsquo;t.
+      </p>
+      {code.length === 0 || (admin.data && !admin.data.ok) ? (
+        <form
+          className="mt-3 flex flex-wrap gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            try {
+              window.localStorage.setItem("ds-game-fund-admin-code", codeInput.trim());
+            } catch {
+              /* storage unavailable — the code still applies this visit */
+            }
+            setCode(codeInput.trim());
+          }}
+        >
+          <input
+            className="min-w-52 flex-1 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[var(--text)]"
+            value={codeInput}
+            onChange={(e) => setCodeInput(e.target.value)}
+            placeholder="Fundraiser admin code"
+            aria-label="Fundraiser admin code"
+          />
+          <button
+            type="submit"
+            className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display text-sm font-black text-[var(--accent-ink)]"
+          >
+            Open admin
+          </button>
+          {admin.data && !admin.data.ok && (
+            <p className="w-full font-semibold text-[var(--danger)]" role="alert">
+              That code didn&rsquo;t match — nothing was shown.
+            </p>
+          )}
+        </form>
+      ) : (
+        <>
+          {admin.isPending && <p className="mt-2 text-[var(--dim)]">Loading applications…</p>}
+          {note && (
+            <p className="mt-2 font-semibold text-[var(--mint)]" role="status">
+              {note}
+            </p>
+          )}
+          {admin.data?.ok && admin.data.applications.length === 0 && (
+            <p className="mt-2 text-sm text-[var(--dim)]">No applications yet.</p>
+          )}
+          <div className="mt-3 flex flex-col gap-2">
+            {admin.data?.applications.map((a) => (
+              <div
+                key={a.id}
+                className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-4 py-3"
+              >
+                <p className="font-display font-bold">
+                  {a.orgName}{" "}
+                  <span className="text-sm font-semibold text-[var(--dim)]">
+                    · {a.orgType} · {a.status}
+                  </span>
+                </p>
+                <p className="mt-0.5 text-sm text-[var(--dim)]">
+                  {a.contactName} · {a.email}
+                  {a.phone ? ` · ${a.phone}` : ""}
+                  {a.ein ? ` · EIN ${a.ein}` : ""}
+                </p>
+                <p className="text-sm text-[var(--dim)]">
+                  Payout: {a.payoutMethod}
+                  {a.payoutDetail ? ` — ${a.payoutDetail}` : ""}
+                </p>
+                {a.status === "pending" && (
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={review.isPending}
+                      onClick={() => review.mutate({ id: a.id, decision: "approve" })}
+                      className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-black text-[var(--accent-ink)] disabled:opacity-50"
+                    >
+                      Approve — start 10 days
+                    </button>
+                    <button
+                      type="button"
+                      disabled={review.isPending}
+                      onClick={() => review.mutate({ id: a.id, decision: "decline" })}
+                      className="rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--dim)] disabled:opacity-50"
+                    >
+                      Decline
+                    </button>
+                  </div>
+                )}
+                {a.slug && (
+                  <div className="mt-2 flex flex-col gap-1 text-sm">
+                    <p className="break-all">
+                      🔗 Fundraiser link: {`${window.location.origin}/?fund=${a.slug}`}{" "}
+                      <button
+                        type="button"
+                        className="font-bold text-[var(--accent)] underline"
+                        onClick={() => copyText(`${window.location.origin}/?fund=${a.slug}`, `f${a.id}`)}
+                      >
+                        {copiedId === `f${a.id}` ? "Copied ✓" : "Copy"}
+                      </button>
+                    </p>
+                    {a.dashboardToken && (
+                      <p className="break-all">
+                        📊 Dashboard link: {`${window.location.origin}/?org=${a.dashboardToken}`}{" "}
+                        <button
+                          type="button"
+                          className="font-bold text-[var(--accent)] underline"
+                          onClick={() => copyText(`${window.location.origin}/?org=${a.dashboardToken}`, `d${a.id}`)}
+                        >
+                          {copiedId === `d${a.id}` ? "Copied ✓" : "Copy"}
+                        </button>
+                      </p>
+                    )}
+                    {a.expiresAt && (
+                      <p className="text-[var(--dim)]">
+                        Ends {new Date(a.expiresAt).toLocaleDateString()} — payout 5–7
+                        business days after.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="mt-3 text-sm font-bold text-[var(--dim)] underline"
+            onClick={() => {
+              try {
+                window.localStorage.removeItem("ds-game-fund-admin-code");
+              } catch {
+                /* nothing to clear */
+              }
+              setCode("");
+            }}
+          >
+            Lock admin view
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Invite gift card — what a friend sees when they open an invite
 // link (?invite=CODE). One card, one clear choice: Accept, and the
 // waiting coins land in their wallet while the sender earns +25.
@@ -3497,6 +4598,8 @@ function VaultView({
 
       <FriendsSection player={player} playerKey={playerKey} onInviteCode={onInviteCode} />
 
+      <FundraiserSection playerKey={playerKey} />
+
       <VaultFold
         title="🚗 Car Accessories"
         hint={`${player.carAccessories.length} of ${CAR_ACCESSORY_CATALOG.length} earned`}
@@ -4111,6 +5214,41 @@ export function App() {
     }
     setInviteCode(null);
   }, []);
+  // Fundraiser link params, captured exactly like the invite code:
+  // the URL value wins, is saved, and is cleaned off the URL so a
+  // refresh or share never re-triggers it.
+  const captureFundParam = (param: string, storageKey: string): string | null => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get(param);
+      if (fromUrl) {
+        window.localStorage.setItem(storageKey, fromUrl);
+        const url = new URL(window.location.href);
+        url.searchParams.delete(param);
+        window.history.replaceState(null, "", url.toString());
+        return fromUrl;
+      }
+      return window.localStorage.getItem(storageKey);
+    } catch {
+      return null;
+    }
+  };
+  const [fundSlug] = useState<string | null>(() =>
+    captureFundParam("fund", FUND_SLUG_STORAGE),
+  );
+  const [fundGiftToken, setFundGiftToken] = useState<string | null>(() =>
+    captureFundParam("gift", FUND_GIFT_STORAGE),
+  );
+  const [fundOrgToken] = useState<string | null>(() =>
+    captureFundParam("org", FUND_ORG_STORAGE),
+  );
+  const clearFundGift = useCallback(() => {
+    try {
+      window.localStorage.removeItem(FUND_GIFT_STORAGE);
+    } catch {
+      /* storage unavailable — nothing to clear */
+    }
+    setFundGiftToken(null);
+  }, []);
   // If this device has an account session token, make sure the game is
   // playing as that account's profile (e.g. after signing in on a new
   // device, or if the saved key drifted). Runs once per key change.
@@ -4293,6 +5431,22 @@ export function App() {
     },
     [playerKey, queryClient],
   );
+
+  // Landing on a fundraiser org link or dashboard link routes the
+  // app to that page once the cover closes. Runs once per captured
+  // value; go() handles the scroll.
+  const fundRoutedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (splashOpen) return;
+    const target = fundOrgToken
+      ? `org:${fundOrgToken}`
+      : fundSlug
+        ? `fund:${fundSlug}`
+        : null;
+    if (!target || fundRoutedRef.current === target) return;
+    fundRoutedRef.current = target;
+    go(fundOrgToken ? "orgdash" : "fundraiser");
+  }, [splashOpen, fundSlug, fundOrgToken, go]);
 
   const player = state.data?.player;
   const shop = state.data?.shop;
@@ -4712,6 +5866,24 @@ export function App() {
               />
             )}
             {view === "owner" && <OwnerSettings go={go} />}
+            {view === "fundraiser" && fundSlug && (
+              <FundraiserOrgPage playerKey={playerKey} slug={fundSlug} go={go} />
+            )}
+            {view === "fundraiser" && !fundSlug && (
+              <p className="text-[var(--dim)]">
+                That fundraiser link is missing its organization — please open
+                the exact link the organization shared.
+              </p>
+            )}
+            {view === "orgdash" && fundOrgToken && (
+              <FundraiserDashboardPage token={fundOrgToken} go={go} />
+            )}
+            {view === "orgdash" && !fundOrgToken && (
+              <p className="text-[var(--dim)]">
+                That dashboard link is missing its key — please open the exact
+                link from your approval email.
+              </p>
+            )}
           </>
         )}
       </main>
@@ -4739,6 +5911,17 @@ export function App() {
           playerKey={playerKey}
           code={inviteCode}
           onClose={clearInviteCode}
+        />
+      )}
+
+      {/* Fundraiser gift card: shown when this visit arrived on a
+          fundraiser gift link (?gift=…). Renders under the invite
+          card if both somehow arrived together. */}
+      {!splashOpen && fundGiftToken && player && !inviteCode && (
+        <FundraiserGiftHost
+          playerKey={playerKey}
+          token={fundGiftToken}
+          onClose={clearFundGift}
         />
       )}
 
@@ -33143,7 +34326,7 @@ function SettingsView({
 // Owner settings — Stripe payment link slots + editable prices/costs.
 // ---------------------------------------------------------------------------
 
-const SETTING_LABELS: Record<string, { label: string; hint: string; kind: "url" | "money" | "coins" }> = {
+const SETTING_LABELS: Record<string, { label: string; hint: string; kind: "url" | "money" | "coins" | "text" }> = {
   stripe_pack100: {
     label: "Stripe payment link — 100-coin pack",
     hint: "Paste the buy.stripe.com link for this pack. Leave blank to show “Checkout opening soon.”",
@@ -33176,6 +34359,31 @@ const SETTING_LABELS: Record<string, { label: string; hint: string; kind: "url" 
     hint: "The Coin Shop's Brain Boost section buys through this link; every purchase through it credits the pack's coins plus 50 bonus coins. For now it uses the 100-coin pack link — create a dedicated Brain Boost product in Stripe and paste its link here whenever you're ready.",
     kind: "url",
   },
+  fundraiser_link_999: {
+    label: "Stripe payment link — Fundraiser $9.99 pack (1,200 coins)",
+    hint: "For now this uses the regular 1,200-coin pack link — it works because fundraiser credit rides in the checkout marker. Create a dedicated fundraiser product in Stripe and paste its link here whenever you're ready.",
+    kind: "url",
+  },
+  fundraiser_link_1999: {
+    label: "Stripe payment link — Fundraiser $19.99 pack (2,750 coins)",
+    hint: "Needs a new Stripe product: “2,750 Coins — Fundraiser” at $19.99 one-time, then a payment link for it. Leave blank and the org page shows “opening soon” for this pack.",
+    kind: "url",
+  },
+  fundraiser_link_5000: {
+    label: "Stripe payment link — Fundraiser $50 pack (7,500 coins)",
+    hint: "Needs a new Stripe product: “7,500 Coins — Fundraiser” at $50.00 one-time, then a payment link for it. Leave blank and the org page shows “opening soon” for this pack.",
+    kind: "url",
+  },
+  fundraiser_link_give: {
+    label: "Stripe payment link — Fundraiser “Just Give” donations",
+    hint: "Needs a Stripe payment link with customer-set pricing (let the supporter type their own amount, minimum $1). Leave blank and Just Give shows “opening soon.”",
+    kind: "url",
+  },
+  fundraiser_admin_code: {
+    label: "Fundraiser admin code",
+    hint: "The code you type to open the fundraiser applications view below. Pick something only you know. Blank = the admin view stays closed.",
+    kind: "text",
+  },
 };
 
 const SETTING_ORDER = [
@@ -33184,6 +34392,11 @@ const SETTING_ORDER = [
   "stripe_pack1200",
   "pay_it_forward_link",
   "brain_boost_link",
+  "fundraiser_link_999",
+  "fundraiser_link_1999",
+  "fundraiser_link_5000",
+  "fundraiser_link_give",
+  "fundraiser_admin_code",
   "price_pack100",
   "price_pack550",
   "price_pack1200",
@@ -33275,7 +34488,7 @@ function OwnerSettings({ go }: { go: (v: View) => void }) {
                   onChange={(e) =>
                     setDrafts((d) => ({ ...d, [key]: e.target.value }))
                   }
-                  inputMode={meta.kind === "url" ? "url" : "decimal"}
+                  inputMode={meta.kind === "url" ? "url" : meta.kind === "text" ? "text" : "decimal"}
                   placeholder={meta.kind === "url" ? "https://buy.stripe.com/…" : ""}
                   className="mt-2 w-full rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[var(--text)]"
                 />
@@ -33301,6 +34514,8 @@ function OwnerSettings({ go }: { go: (v: View) => void }) {
           </button>
         </form>
       )}
+
+      <FundraiserAdmin />
     </div>
   );
 }

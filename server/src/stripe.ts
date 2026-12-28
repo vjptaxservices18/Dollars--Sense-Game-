@@ -175,6 +175,56 @@ export async function handleStripeWebhook(
   }
 
   const ref = session.client_reference_id;
+  // Fundraiser checkouts (Dec 28, 2026) carry a structured marker:
+  // "<playerKey>:fund:<orgSlug>:ck:<checkoutToken>", built by the
+  // game's createFundraiserCheckout action and appended to the
+  // fundraiser Stripe links exactly the way the shop appends the
+  // bare player key. The token identifies the recorded intent (pack
+  // or Just Give, gift or not, the supporter's optional name and
+  // message); recordFundraiserPurchase does the crediting and the
+  // 50% attribution. The amount actually collected comes from the
+  // session, so Just Give's customer-set amounts work unchanged.
+  const fundMatch =
+    typeof ref === "string"
+      ? ref.match(/^([^:]+):fund:([^:]+):ck:([^:]+)$/)
+      : null;
+  if (fundMatch) {
+    const fundPlayerRaw = fundMatch[1] ?? "";
+    const fundSlug = fundMatch[2] ?? "";
+    const fundToken = fundMatch[3] ?? "";
+    const fundPlayerKey =
+      fundPlayerRaw.length >= 8 && fundPlayerRaw.length <= 64 ? fundPlayerRaw : null;
+    const amount = session.amount_total ?? null;
+    if (!fundPlayerKey || amount == null || amount <= 0) {
+      recordEvent(eventId, type, session, fundPlayerKey, "fundraiser", "unmatched");
+      console.warn(
+        `[stripe] unmatched fundraiser payment: event=${eventId} session=${session.id} amount=${amount}`,
+      );
+      return { status: 200, body: { received: true, unmatched: true, fundraiser: true } };
+    }
+    const result = await Actions.recordFundraiserPurchase.handler(makeCtx(), {
+      playerKey: fundPlayerKey,
+      slug: fundSlug,
+      checkoutToken: fundToken,
+      amountCents: amount,
+      stripeEventId: eventId,
+    });
+    if (!result.ok) {
+      recordEvent(eventId, type, session, fundPlayerKey, "fundraiser", "unmatched");
+      console.warn(
+        `[stripe] fundraiser payment for unknown org: event=${eventId} session=${session.id} slug=${fundSlug}`,
+      );
+      return { status: 200, body: { received: true, unmatched: true, fundraiser: true } };
+    }
+    recordEvent(eventId, type, session, fundPlayerKey, "fundraiser", "credited");
+    console.log(
+      `[stripe] fundraiser payment recorded: org slug=${fundSlug} amount=${amount} credited=${result.credited} orgEarns=${result.earningsCents} gift=${result.giftActivated}`,
+    );
+    return {
+      status: 200,
+      body: { received: true, fundraiser: true, credited: result.credited },
+    };
+  }
   // Brain Boost checkouts are marked with a ":bb" suffix on the
   // reference id (appended by the shop's Brain Boost button, the same
   // client_reference_id approach the Pay It Forward section uses).

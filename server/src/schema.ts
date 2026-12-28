@@ -506,6 +506,131 @@ export const friendCheers = sqliteTable("friend_cheers", {
     .$defaultFn(() => new Date()),
 });
 
+// ---- Fundraisers (Dec 28, 2026) -------------------------------------------
+// Organizations (nonprofits, schools, community organizations — never
+// individuals) apply inside the Vault's Fundraiser section. Vonya
+// approves or declines each application; approval mints the org's
+// special link slug plus a private dashboard token and starts a
+// 10-day window. Purchases and "Just Give" donations made through
+// the org's link are recorded as fundraiser_purchases, and the org
+// earns 50% of the sale price. Payout (bank transfer / check /
+// Zelle — business accounts only, name matching the organization)
+// happens 5–7 business days after the fundraiser ends.
+
+// One row per application. status: "pending" until Vonya decides,
+// then "approved" (slug + dashboard_token set, activated_at /
+// expires_at bound the 10-day window) or "declined".
+export const fundraiserApplications = sqliteTable("fundraiser_applications", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgName: text("org_name").notNull(),
+  orgType: text("org_type").notNull(), // "nonprofit" | "school" | "other"
+  ein: text("ein"),
+  contactName: text("contact_name").notNull(),
+  email: text("email").notNull(),
+  phone: text("phone"),
+  payoutMethod: text("payout_method").notNull(), // "bank" | "check" | "zelle"
+  payoutDetail: text("payout_detail"),
+  agreesTerms: integer("agrees_terms").notNull().default(0),
+  status: text("status").notNull().default("pending"),
+  slug: text("slug").unique(),
+  dashboardToken: text("dashboard_token").unique(),
+  activatedAt: integer("activated_at"),
+  expiresAt: integer("expires_at"),
+  applicantPlayerKey: text("applicant_player_key").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// One row per (organization, player) who opened the org's link —
+// the "players joined through their link" count on the dashboard.
+// share_count is this player's pass-it-on shares of the org link.
+export const fundraiserVisits = sqliteTable("fundraiser_visits", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgId: integer("org_id").notNull(),
+  playerKey: text("player_key").notNull(),
+  shareCount: integer("share_count").notNull().default(0),
+  firstSeenAt: integer("first_seen_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// One row per fundraiser checkout the game started: created when a
+// supporter taps Buy / Just Give on an org's page, carrying their
+// optional name and message, and completed by the Stripe webhook
+// when the payment lands. The token rides in the checkout's
+// client_reference_id so the webhook can match payment → intent.
+export const fundraiserCheckouts = sqliteTable("fundraiser_checkouts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  token: text("token").notNull().unique(),
+  orgId: integer("org_id").notNull(),
+  playerKey: text("player_key").notNull(),
+  kind: text("kind").notNull(), // "pack" | "give"
+  packKey: text("pack_key"),
+  gift: integer("gift").notNull().default(0),
+  giftToken: text("gift_token"),
+  supporterName: text("supporter_name"),
+  message: text("message"),
+  status: text("status").notNull().default("pending"), // "pending" | "completed"
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  completedAt: integer("completed_at", { mode: "timestamp_ms" }),
+});
+
+// One row per completed fundraiser payment (pack purchase or Just
+// Give donation), written by the Stripe webhook. amount_cents is
+// what Stripe actually collected; org_earnings_cents is the org's
+// 50% share of the sale price. supporter_name / message are the
+// supporter's optional words, shown on the org's dashboard and its
+// supporter wall (blank = anonymous).
+export const fundraiserPurchases = sqliteTable("fundraiser_purchases", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgId: integer("org_id").notNull(),
+  playerKey: text("player_key"),
+  checkoutToken: text("checkout_token"),
+  stripeEventId: text("stripe_event_id").unique(),
+  kind: text("kind").notNull(), // "pack" | "give"
+  packKey: text("pack_key"),
+  coins: integer("coins").notNull().default(0),
+  amountCents: integer("amount_cents").notNull(),
+  orgEarningsCents: integer("org_earnings_cents").notNull(),
+  supporterName: text("supporter_name"),
+  message: text("message"),
+  giftToken: text("gift_token"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Gift-the-coins: a fundraiser pack bought as a gift creates one of
+// these. It starts "awaiting-payment"; the Stripe webhook flips it
+// to "claimable" when the payment lands (the buyer shares the gift
+// link any time — the friend just sees "waiting for payment" until
+// then); the friend who opens the link and claims flips it to
+// "claimed" and the coins land in their wallet, exactly once.
+export const fundraiserGifts = sqliteTable("fundraiser_gifts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  token: text("token").notNull().unique(),
+  orgId: integer("org_id").notNull(),
+  buyerKey: text("buyer_key").notNull(),
+  packKey: text("pack_key").notNull(),
+  coins: integer("coins").notNull(),
+  status: text("status").notNull().default("awaiting-payment"),
+  claimerKey: text("claimer_key"),
+  checkoutToken: text("checkout_token"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
+});
+
 // Owner-editable settings (Stripe payment links, pack prices). One row per
 // key; seeded with starter defaults on first read.
 export const settings = sqliteTable("settings", {

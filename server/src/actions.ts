@@ -132,6 +132,39 @@ export const BOOK_WISDOM_TIPS = [
 // credits the base pack's coins PLUS this many bonus coins.
 export const BRAIN_BOOST_BONUS_COINS = 50;
 
+// ---- Fundraisers (Dec 28, 2026) --------------------------------------------
+// Organizations (nonprofits, schools, community organizations —
+// never individuals) apply in the Vault; Vonya approves; the org
+// gets a special link for a 10-day fundraiser and earns 50% of
+// every purchase and "Just Give" donation made through it. Payout
+// 5–7 business days after the fundraiser ends, by the method the
+// org chose (bank transfer / check / Zelle — business accounts
+// only, in the organization's name).
+
+// The fundraiser-only coin packs. The regular shop packs
+// ($1.99 / $4.99 / $9.99) are untouched and never count toward a
+// fundraiser; these are sold only through an organization's link.
+export const FUND_PACKS = [
+  { key: "fund1200", coins: 1200, priceCents: 999 },
+  { key: "fund2750", coins: 2750, priceCents: 1999 },
+  { key: "fund7500", coins: 7500, priceCents: 5000 },
+] as const;
+
+export type FundPackKey = (typeof FUND_PACKS)[number]["key"];
+
+export const FUND_PACK_KEYS = FUND_PACKS.map((p) => p.key) as unknown as [
+  FundPackKey,
+  ...FundPackKey[],
+];
+
+// The organization's share of every fundraiser sale: 50% of the
+// sale price (Vonya's decision, Dec 28, 2026 — "as it is for
+// financial literacy"). VJP covers the Stripe fee out of its half.
+export const FUND_ORG_SHARE = 0.5;
+
+// How long an approved organization's link stays live.
+export const FUND_WINDOW_MS = 10 * 24 * 60 * 60 * 1000;
+
 // ---- Friends (Dec 10, 2026) -----------------------------------------------
 // Invite a friend, gift them coins, earn on acceptance — plus preset
 // cheers between linked friends (the safe stand-in for live chat:
@@ -312,6 +345,24 @@ const SETTING_DEFAULTS: Record<string, string> = {
   // credits 100 + 50 bonus = 150 coins. She can paste a dedicated
   // link in Owner settings any time.
   brain_boost_link: "https://buy.stripe.com/28EbJ36ar3AL9fJ55a9EI01",
+  // Fundraiser Stripe links (Dec 28, 2026). PLACEHOLDER DEFAULT for
+  // the $9.99 fundraiser pack: it points at the existing 1,200-coin
+  // pack link, which works today because fundraiser attribution
+  // rides in the checkout's client_reference_id marker, not in
+  // which link was used. The $19.99 / $50 / Just Give links have no
+  // existing match — they stay blank (the org page shows "Checkout
+  // opening soon" for them) until Vonya creates those products in
+  // Stripe and pastes the links here. The Just Give link must be a
+  // Stripe payment link with customer-set pricing (the supporter
+  // types their own amount on Stripe's page).
+  fundraiser_link_999: "https://buy.stripe.com/8x2aEZcyP8V5eA3fJO9EI03",
+  fundraiser_link_1999: "",
+  fundraiser_link_5000: "",
+  fundraiser_link_give: "",
+  // The code Vonya types to open the fundraiser admin view (approve
+  // / decline applications). Blank = the admin view stays closed
+  // until she sets one here. Stored like every other owner setting.
+  fundraiser_admin_code: "",
 };
 
 // ---- Helpers --------------------------------------------------------------
@@ -597,6 +648,187 @@ async function getVjpReward(db: Db, playerKey: string) {
     code: r.code,
     claimedAt: r.createdAt.toISOString(),
   };
+}
+
+// ---- Fundraiser helpers (Dec 28, 2026) -------------------------------------
+
+type FundraiserApplicationRow = typeof schema.fundraiserApplications.$inferSelect;
+
+// A URL-safe slug from an organization name: lowercase words joined
+// with hyphens. Uniqueness is handled at approval time by suffixing.
+function fundraiserSlugBase(orgName: string): string {
+  const base = orgName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+  return base || "organization";
+}
+
+// A long random token (dashboard links, checkout intents, gift
+// links). Unguessable is the whole security model for the org
+// dashboard — there is no password — so these are 24 characters.
+function newFundraiserToken(prefix: string): string {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let body = "";
+  for (const b of bytes) body += alphabet[b % alphabet.length] ?? "a";
+  return `${prefix}${body}`;
+}
+
+// Supporter names and messages are optional and public-facing (org
+// dashboard + supporter wall), so they are trimmed, length-capped,
+// and run past a small blocklist — a hit swaps the whole text for a
+// heart, keeping the wall clean and positive. Blank stays blank
+// (the wall shows "Anonymous supporter").
+const SUPPORTER_BLOCKLIST = [
+  "damn", "hell", "shit", "fuck", "bitch", "asshole", "bastard",
+  "dick", "pussy", "whore", "slut", "nigger", "nigga", "faggot",
+];
+function cleanSupporterText(
+  value: string | null | undefined,
+  maxLen: number,
+): string | null {
+  if (value == null) return null;
+  const trimmed = value.trim().slice(0, maxLen);
+  if (!trimmed) return null;
+  const lower = ` ${trimmed.toLowerCase()} `;
+  const hit = SUPPORTER_BLOCKLIST.some((w) =>
+    new RegExp(`[^a-z]${w}[^a-z]`).test(lower),
+  );
+  return hit ? "💛" : trimmed;
+}
+
+async function getFundraiserOrgBySlug(db: Db, slug: string) {
+  const rows = await db
+    .select()
+    .from(schema.fundraiserApplications)
+    .where(eq(schema.fundraiserApplications.slug, slug))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+async function getFundraiserOrgByToken(db: Db, token: string) {
+  const rows = await db
+    .select()
+    .from(schema.fundraiserApplications)
+    .where(eq(schema.fundraiserApplications.dashboardToken, token))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+// "pending" | "declined" pass through; an approved org is "active"
+// inside its 10-day window and "ended" after it.
+function fundraiserOrgStatus(
+  org: FundraiserApplicationRow,
+  nowMs: number,
+): "pending" | "declined" | "active" | "ended" {
+  if (org.status === "pending") return "pending";
+  if (org.status === "declined") return "declined";
+  if (org.expiresAt != null && nowMs > org.expiresAt) return "ended";
+  return "active";
+}
+
+function fundraiserDaysLeft(org: FundraiserApplicationRow, nowMs: number): number {
+  if (org.expiresAt == null) return 0;
+  return Math.max(0, Math.ceil((org.expiresAt - nowMs) / (24 * 60 * 60 * 1000)));
+}
+
+// Records (or refreshes) this player's visit to an org's link —
+// the "players joined" count is the number of these rows.
+async function recordFundraiserVisit(db: Db, orgId: number, playerKey: string) {
+  await db
+    .insert(schema.fundraiserVisits)
+    .values({ orgId, playerKey })
+    .onConflictDoUpdate({
+      target: [schema.fundraiserVisits.orgId, schema.fundraiserVisits.playerKey],
+      set: { lastSeenAt: new Date() },
+    });
+}
+
+// The Stripe payment link for a fundraiser pack key (or "give"),
+// from the owner settings. "" when Vonya hasn't created it yet.
+function fundraiserLinkFor(
+  have: Map<string, string>,
+  packKey: string | null,
+  kind: "pack" | "give",
+): string {
+  if (kind === "give") return have.get("fundraiser_link_give") ?? "";
+  if (packKey === "fund1200") return have.get("fundraiser_link_999") ?? "";
+  if (packKey === "fund2750") return have.get("fundraiser_link_1999") ?? "";
+  if (packKey === "fund7500") return have.get("fundraiser_link_5000") ?? "";
+  return "";
+}
+
+// The recent supporter wall for an org: completed purchases, newest
+// first, names/messages exactly as recorded (blank name = null).
+async function getFundraiserSupporters(db: Db, orgId: number, limit: number) {
+  const rows = await db
+    .select()
+    .from(schema.fundraiserPurchases)
+    .where(eq(schema.fundraiserPurchases.orgId, orgId))
+    .orderBy(desc(schema.fundraiserPurchases.id))
+    .limit(limit);
+  return rows.map((r) => ({
+    name: r.supporterName,
+    message: r.message,
+    kind: r.kind as "pack" | "give",
+    packKey: r.packKey,
+    coins: r.coins,
+    amountCents: r.amountCents,
+    createdAt: r.createdAt.toISOString(),
+  }));
+}
+
+async function getFundraiserTotals(db: Db, orgId: number) {
+  const purchases = await db
+    .select()
+    .from(schema.fundraiserPurchases)
+    .where(eq(schema.fundraiserPurchases.orgId, orgId));
+  const visits = await db
+    .select()
+    .from(schema.fundraiserVisits)
+    .where(eq(schema.fundraiserVisits.orgId, orgId));
+  let grossCents = 0;
+  let earningsCents = 0;
+  let giveCents = 0;
+  const byPack: Record<string, { count: number; grossCents: number }> = {};
+  for (const p of purchases) {
+    grossCents += p.amountCents;
+    earningsCents += p.orgEarningsCents;
+    if (p.kind === "give") giveCents += p.amountCents;
+    if (p.kind === "pack" && p.packKey) {
+      const entry = byPack[p.packKey] ?? { count: 0, grossCents: 0 };
+      entry.count += 1;
+      entry.grossCents += p.amountCents;
+      byPack[p.packKey] = entry;
+    }
+  }
+  return {
+    playersJoined: visits.length,
+    shares: visits.reduce((sum, v) => sum + v.shareCount, 0),
+    purchaseCount: purchases.length,
+    grossCents,
+    earningsCents,
+    giveCents,
+    byPack: FUND_PACKS.map((p) => ({
+      packKey: p.key as string,
+      coins: p.coins,
+      priceCents: p.priceCents,
+      count: byPack[p.key]?.count ?? 0,
+      grossCents: byPack[p.key]?.grossCents ?? 0,
+    })),
+  };
+}
+
+// The admin gate: the code Vonya set in Owner settings. An empty
+// saved code means the admin view is closed to everyone.
+async function fundraiserAdminOk(db: Db, adminCode: string): Promise<boolean> {
+  const have = await ensureSettings(db);
+  const saved = (have.get("fundraiser_admin_code") ?? "").trim();
+  return saved.length > 0 && adminCode.trim() === saved;
 }
 
 // The player's new-levels notify signup (email + when they signed
@@ -4821,6 +5053,775 @@ export const Actions = {
       });
       ctx.invalidateQueries();
       return { ok: true, error: null };
+    },
+  }),
+
+  submitFundraiserApplication: defineAction({
+    description:
+      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals. The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      orgName: z.string().trim().min(2).max(120),
+      orgType: z.enum(["nonprofit", "school", "other"]),
+      ein: z.string().trim().max(20).optional(),
+      contactName: z.string().trim().min(2).max(80),
+      email: z.string().trim().min(5).max(120),
+      phone: z.string().trim().max(30).optional(),
+      payoutMethod: z.enum(["bank", "check", "zelle"]),
+      payoutDetail: z.string().trim().max(300).optional(),
+      agreesTerms: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      if (!args.agreesTerms) {
+        return {
+          ok: false,
+          error:
+            "Please check the agreement box so we know the rules work for your organization.",
+        };
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(args.email)) {
+        return {
+          ok: false,
+          error: "That email doesn't look complete — please check it and try again.",
+        };
+      }
+      // One live application per organization email at a time: a
+      // pending or approved application with the same email means
+      // this organization is already in the system.
+      const existing = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.email, args.email));
+      const live = existing.find((a) => a.status !== "declined");
+      if (live) {
+        return {
+          ok: false,
+          error:
+            live.status === "approved"
+              ? "This organization already has a fundraiser with us — check your email for your link, or call VJP Tax & Financial Services at 562-249-8046."
+              : "This organization already has an application in — we're reviewing it. Please give us a little time, or call VJP Tax & Financial Services at 562-249-8046.",
+        };
+      }
+      await db.insert(schema.fundraiserApplications).values({
+        orgName: args.orgName,
+        orgType: args.orgType,
+        ein: args.ein ? args.ein : null,
+        contactName: args.contactName,
+        email: args.email,
+        phone: args.phone ? args.phone : null,
+        payoutMethod: args.payoutMethod,
+        payoutDetail: args.payoutDetail ? args.payoutDetail : null,
+        agreesTerms: 1,
+        status: "pending",
+        applicantPlayerKey: args.playerKey,
+      });
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
+    },
+  }),
+
+  getFundraiserAdmin: defineAction({
+    description:
+      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
+    request: z.object({ adminCode: z.string().min(1).max(64) }),
+    response: z.object({
+      ok: z.boolean(),
+      applications: z.array(
+        z.object({
+          id: z.number(),
+          orgName: z.string(),
+          orgType: z.string(),
+          ein: z.string().nullable(),
+          contactName: z.string(),
+          email: z.string(),
+          phone: z.string().nullable(),
+          payoutMethod: z.string(),
+          payoutDetail: z.string().nullable(),
+          status: z.string(),
+          slug: z.string().nullable(),
+          dashboardToken: z.string().nullable(),
+          activatedAt: z.string().nullable(),
+          expiresAt: z.string().nullable(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, applications: [] };
+      }
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .orderBy(desc(schema.fundraiserApplications.id));
+      const sorted = [...rows].sort((a, b) => {
+        const rank = (s: string) => (s === "pending" ? 0 : s === "approved" ? 1 : 2);
+        return rank(a.status) - rank(b.status) || b.id - a.id;
+      });
+      return {
+        ok: true,
+        applications: sorted.map((a) => ({
+          id: a.id,
+          orgName: a.orgName,
+          orgType: a.orgType,
+          ein: a.ein,
+          contactName: a.contactName,
+          email: a.email,
+          phone: a.phone,
+          payoutMethod: a.payoutMethod,
+          payoutDetail: a.payoutDetail,
+          status: fundraiserOrgStatus(a, Date.now()),
+          slug: a.slug,
+          dashboardToken: a.dashboardToken,
+          activatedAt:
+            a.activatedAt != null ? new Date(a.activatedAt).toISOString() : null,
+          expiresAt:
+            a.expiresAt != null ? new Date(a.expiresAt).toISOString() : null,
+          createdAt: a.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  reviewFundraiserApplication: defineAction({
+    description:
+      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. Requires the admin code.",
+    request: z.object({
+      adminCode: z.string().min(1).max(64),
+      applicationId: z.number().int().positive(),
+      decision: z.enum(["approve", "decline"]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      slug: z.string().nullable(),
+      dashboardToken: z.string().nullable(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, slug: null, dashboardToken: null, error: "That admin code didn't match." };
+      }
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      const app = rows[0];
+      if (!app) {
+        return { ok: false, slug: null, dashboardToken: null, error: "That application wasn't found." };
+      }
+      if (args.decision === "decline") {
+        await db
+          .update(schema.fundraiserApplications)
+          .set({ status: "declined", updatedAt: new Date() })
+          .where(eq(schema.fundraiserApplications.id, app.id));
+        ctx.invalidateQueries();
+        return { ok: true, slug: null, dashboardToken: null, error: null };
+      }
+      if (app.status === "approved" && app.slug) {
+        return {
+          ok: true,
+          slug: app.slug,
+          dashboardToken: app.dashboardToken,
+          error: null,
+        };
+      }
+      // Mint a unique slug from the organization name.
+      const base = fundraiserSlugBase(app.orgName);
+      let slug = base;
+      for (let n = 2; ; n++) {
+        const clash = await getFundraiserOrgBySlug(db, slug);
+        if (!clash || clash.id === app.id) break;
+        slug = `${base}-${n}`;
+      }
+      const dashboardToken = newFundraiserToken("org_");
+      const now = Date.now();
+      await db
+        .update(schema.fundraiserApplications)
+        .set({
+          status: "approved",
+          slug,
+          dashboardToken,
+          activatedAt: now,
+          expiresAt: now + FUND_WINDOW_MS,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.fundraiserApplications.id, app.id));
+      ctx.invalidateQueries();
+      return { ok: true, slug, dashboardToken, error: null };
+    },
+  }),
+
+  getFundraiserPage: defineAction({
+    description:
+      "Loads an organization's public fundraiser page by its link slug: the org's name, whether its 10-day window is active or ended, the fundraiser packs (and whether each one's Stripe checkout is wired up yet), the Just Give availability, the players-joined count, and the recent supporter wall. Opening the page while the fundraiser is active also records this player as joined through the link.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      slug: z.string().trim().min(1).max(60),
+    }),
+    response: z.object({
+      found: z.boolean(),
+      orgName: z.string().nullable(),
+      orgType: z.string().nullable(),
+      status: z.enum(["active", "ended", "unknown"]),
+      daysLeft: z.number(),
+      expiresAt: z.string().nullable(),
+      packs: z.array(
+        z.object({
+          key: z.string(),
+          coins: z.number(),
+          priceCents: z.number(),
+          hasLink: z.boolean(),
+        }),
+      ),
+      giveHasLink: z.boolean(),
+      playersJoined: z.number(),
+      supporters: z.array(
+        z.object({
+          name: z.string().nullable(),
+          message: z.string().nullable(),
+          kind: z.enum(["pack", "give"]),
+          packKey: z.string().nullable(),
+          coins: z.number(),
+          amountCents: z.number(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const org = await getFundraiserOrgBySlug(db, args.slug);
+      if (!org || org.status !== "approved") {
+        return {
+          found: false,
+          orgName: null,
+          orgType: null,
+          status: "unknown" as const,
+          daysLeft: 0,
+          expiresAt: null,
+          packs: [],
+          giveHasLink: false,
+          playersJoined: 0,
+          supporters: [],
+        };
+      }
+      const now = Date.now();
+      const status = fundraiserOrgStatus(org, now);
+      if (status === "active") {
+        await recordFundraiserVisit(db, org.id, args.playerKey);
+      }
+      const have = await ensureSettings(db);
+      const totals = await getFundraiserTotals(db, org.id);
+      const supporters = await getFundraiserSupporters(db, org.id, 10);
+      return {
+        found: true,
+        orgName: org.orgName,
+        orgType: org.orgType,
+        status: status === "active" ? ("active" as const) : ("ended" as const),
+        daysLeft: fundraiserDaysLeft(org, now),
+        expiresAt: org.expiresAt != null ? new Date(org.expiresAt).toISOString() : null,
+        packs: FUND_PACKS.map((p) => ({
+          key: p.key as string,
+          coins: p.coins,
+          priceCents: p.priceCents,
+          hasLink: fundraiserLinkFor(have, p.key, "pack").length > 0,
+        })),
+        giveHasLink: fundraiserLinkFor(have, null, "give").length > 0,
+        playersJoined: totals.playersJoined,
+        supporters,
+      };
+    },
+  }),
+
+  recordFundraiserShare: defineAction({
+    description:
+      "Counts a pass-it-on share: a player who arrived through an organization's link shares that same link onward. The share is recorded against the player's visit row for the org, and purchases from the shared traffic still attribute to the organization.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      slug: z.string().trim().min(1).max(60),
+    }),
+    response: z.object({ ok: z.boolean(), shares: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const org = await getFundraiserOrgBySlug(db, args.slug);
+      if (!org || org.status !== "approved") return { ok: false, shares: 0 };
+      await recordFundraiserVisit(db, org.id, args.playerKey);
+      const updated = await db
+        .update(schema.fundraiserVisits)
+        .set({ shareCount: sql`${schema.fundraiserVisits.shareCount} + 1` })
+        .where(
+          and(
+            eq(schema.fundraiserVisits.orgId, org.id),
+            eq(schema.fundraiserVisits.playerKey, args.playerKey),
+          ),
+        )
+        .returning({ shareCount: schema.fundraiserVisits.shareCount });
+      ctx.invalidateQueries();
+      return { ok: true, shares: updated[0]?.shareCount ?? 0 };
+    },
+  }),
+
+  createFundraiserCheckout: defineAction({
+    description:
+      "Starts a fundraiser checkout for a supporter on an organization's page: records their intent (pack or Just Give, gift or for themselves, and their optional name and message for the supporter wall) and returns the Stripe payment link carrying the attribution marker. If they chose to gift the coins, it also mints their gift link token — the gift itself only becomes claimable once the Stripe webhook confirms the payment. When Vonya hasn't created that Stripe link yet, stripeUrl comes back null and the page shows 'Checkout opening soon.'",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      slug: z.string().trim().min(1).max(60),
+      kind: z.enum(["pack", "give"]),
+      packKey: z.enum(FUND_PACK_KEYS).optional(),
+      gift: z.boolean(),
+      supporterName: z.string().max(60).optional(),
+      message: z.string().max(200).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      stripeUrl: z.string().nullable(),
+      giftToken: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const org = await getFundraiserOrgBySlug(db, args.slug);
+      if (!org || org.status !== "approved") {
+        return {
+          ok: false,
+          error: "That fundraiser link doesn't match an organization we know.",
+          stripeUrl: null,
+          giftToken: null,
+        };
+      }
+      if (fundraiserOrgStatus(org, Date.now()) !== "active") {
+        return {
+          ok: false,
+          error: "This fundraiser has ended — thank you for wanting to help!",
+          stripeUrl: null,
+          giftToken: null,
+        };
+      }
+      if (args.kind === "pack" && !args.packKey) {
+        return {
+          ok: false,
+          error: "Please pick a coin pack first.",
+          stripeUrl: null,
+          giftToken: null,
+        };
+      }
+      if (args.kind === "give" && args.gift) {
+        return {
+          ok: false,
+          error: "A Just Give donation is a gift already — it doesn't carry coins to pass on.",
+          stripeUrl: null,
+          giftToken: null,
+        };
+      }
+      await recordFundraiserVisit(db, org.id, args.playerKey);
+      const token = newFundraiserToken("ck_");
+      let giftToken: string | null = null;
+      if (args.gift && args.kind === "pack" && args.packKey) {
+        const pack = FUND_PACKS.find((p) => p.key === args.packKey);
+        giftToken = newFundraiserToken("gift_");
+        await db.insert(schema.fundraiserGifts).values({
+          token: giftToken,
+          orgId: org.id,
+          buyerKey: args.playerKey,
+          packKey: args.packKey,
+          coins: pack?.coins ?? 0,
+          status: "awaiting-payment",
+          checkoutToken: token,
+        });
+      }
+      await db.insert(schema.fundraiserCheckouts).values({
+        token,
+        orgId: org.id,
+        playerKey: args.playerKey,
+        kind: args.kind,
+        packKey: args.kind === "pack" ? (args.packKey ?? null) : null,
+        gift: args.gift ? 1 : 0,
+        giftToken,
+        supporterName: cleanSupporterText(args.supporterName, 40),
+        message: cleanSupporterText(args.message, 140),
+        status: "pending",
+      });
+      const have = await ensureSettings(db);
+      const link = fundraiserLinkFor(
+        have,
+        args.kind === "pack" ? (args.packKey ?? null) : null,
+        args.kind,
+      );
+      if (!link) {
+        return { ok: true, error: null, stripeUrl: null, giftToken };
+      }
+      const ref = `${args.playerKey}:fund:${org.slug}:ck:${token}`;
+      const stripeUrl = `${link}${link.includes("?") ? "&" : "?"}client_reference_id=${encodeURIComponent(ref)}`;
+      ctx.invalidateQueries();
+      return { ok: true, error: null, stripeUrl, giftToken };
+    },
+  }),
+
+  getFundraiserDashboard: defineAction({
+    description:
+      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give donations, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days by the method the org chose.",
+    request: z.object({ token: z.string().min(8).max(80) }),
+    response: z.object({
+      found: z.boolean(),
+      orgName: z.string().nullable(),
+      orgType: z.string().nullable(),
+      slug: z.string().nullable(),
+      status: z.enum(["active", "ended", "unknown"]),
+      daysLeft: z.number(),
+      activatedAt: z.string().nullable(),
+      expiresAt: z.string().nullable(),
+      payoutMethod: z.string().nullable(),
+      playersJoined: z.number(),
+      shares: z.number(),
+      purchaseCount: z.number(),
+      grossCents: z.number(),
+      earningsCents: z.number(),
+      giveCents: z.number(),
+      byPack: z.array(
+        z.object({
+          packKey: z.string(),
+          coins: z.number(),
+          priceCents: z.number(),
+          count: z.number(),
+          grossCents: z.number(),
+        }),
+      ),
+      supporters: z.array(
+        z.object({
+          name: z.string().nullable(),
+          message: z.string().nullable(),
+          kind: z.enum(["pack", "give"]),
+          packKey: z.string().nullable(),
+          coins: z.number(),
+          amountCents: z.number(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const empty = {
+        found: false,
+        orgName: null,
+        orgType: null,
+        slug: null,
+        status: "unknown" as const,
+        daysLeft: 0,
+        activatedAt: null,
+        expiresAt: null,
+        payoutMethod: null,
+        playersJoined: 0,
+        shares: 0,
+        purchaseCount: 0,
+        grossCents: 0,
+        earningsCents: 0,
+        giveCents: 0,
+        byPack: [],
+        supporters: [],
+      };
+      const org = await getFundraiserOrgByToken(db, args.token);
+      if (!org || org.status !== "approved") return empty;
+      const now = Date.now();
+      const status = fundraiserOrgStatus(org, now);
+      const totals = await getFundraiserTotals(db, org.id);
+      const supporters = await getFundraiserSupporters(db, org.id, 25);
+      return {
+        found: true,
+        orgName: org.orgName,
+        orgType: org.orgType,
+        slug: org.slug,
+        status: status === "active" ? ("active" as const) : ("ended" as const),
+        daysLeft: fundraiserDaysLeft(org, now),
+        activatedAt:
+          org.activatedAt != null ? new Date(org.activatedAt).toISOString() : null,
+        expiresAt:
+          org.expiresAt != null ? new Date(org.expiresAt).toISOString() : null,
+        payoutMethod: org.payoutMethod,
+        playersJoined: totals.playersJoined,
+        shares: totals.shares,
+        purchaseCount: totals.purchaseCount,
+        grossCents: totals.grossCents,
+        earningsCents: totals.earningsCents,
+        giveCents: totals.giveCents,
+        byPack: totals.byPack,
+        supporters,
+      };
+    },
+  }),
+
+  previewFundraiserGift: defineAction({
+    description:
+      "Shows a fundraiser gift link the way the friend opening it sees it — without changing anything: whether the coins are ready to claim (claimable), the payment hasn't landed yet (awaiting-payment), the gift was already claimed (claimed), or the token is unknown (not-found).",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      token: z.string().min(8).max(80),
+    }),
+    response: z.object({
+      state: z.enum(["claimable", "awaiting-payment", "claimed", "not-found"]),
+      orgName: z.string().nullable(),
+      coins: z.number(),
+      isBuyer: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await getOrCreatePlayer(db, args.playerKey);
+      const rows = await db
+        .select()
+        .from(schema.fundraiserGifts)
+        .where(eq(schema.fundraiserGifts.token, args.token))
+        .limit(1);
+      const gift = rows[0];
+      if (!gift) {
+        return { state: "not-found" as const, orgName: null, coins: 0, isBuyer: false };
+      }
+      const orgRows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, gift.orgId))
+        .limit(1);
+      return {
+        state: gift.status as "claimable" | "awaiting-payment" | "claimed",
+        orgName: orgRows[0]?.orgName ?? null,
+        coins: gift.coins,
+        isBuyer: gift.buyerKey === args.playerKey,
+      };
+    },
+  }),
+
+  claimFundraiserGift: defineAction({
+    description:
+      "Claims a fundraiser gift: the friend who opens the gift link gets the pack's coins in their wallet. The flip from claimable to claimed is one atomic update, so a gift can only ever be claimed once, by whoever claims first. A gift whose payment hasn't landed yet can't be claimed.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      token: z.string().min(8).max(80),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      state: z.enum(["claimed", "awaiting-payment", "already-claimed", "not-found"]),
+      coins: z.number(),
+      balance: z.number(),
+      orgName: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const player = await getOrCreatePlayer(db, args.playerKey);
+      const rows = await db
+        .select()
+        .from(schema.fundraiserGifts)
+        .where(eq(schema.fundraiserGifts.token, args.token))
+        .limit(1);
+      const gift = rows[0];
+      if (!gift) {
+        return {
+          ok: false,
+          state: "not-found" as const,
+          coins: 0,
+          balance: player.coins,
+          orgName: null,
+        };
+      }
+      const orgRows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, gift.orgId))
+        .limit(1);
+      const orgName = orgRows[0]?.orgName ?? null;
+      if (gift.status === "awaiting-payment") {
+        return {
+          ok: false,
+          state: "awaiting-payment" as const,
+          coins: gift.coins,
+          balance: player.coins,
+          orgName,
+        };
+      }
+      if (gift.status === "claimed") {
+        return {
+          ok: false,
+          state: "already-claimed" as const,
+          coins: gift.coins,
+          balance: player.coins,
+          orgName,
+        };
+      }
+      const flipped = await db
+        .update(schema.fundraiserGifts)
+        .set({
+          status: "claimed",
+          claimerKey: args.playerKey,
+          claimedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.fundraiserGifts.token, args.token),
+            eq(schema.fundraiserGifts.status, "claimable"),
+          ),
+        )
+        .returning({ coins: schema.fundraiserGifts.coins });
+      const coins = flipped[0]?.coins ?? 0;
+      if (coins <= 0) {
+        const fresh = await getOrCreatePlayer(db, args.playerKey);
+        return {
+          ok: false,
+          state: "already-claimed" as const,
+          coins: gift.coins,
+          balance: fresh.coins,
+          orgName,
+        };
+      }
+      const credited = await db
+        .update(schema.players)
+        .set({
+          coins: sql`${schema.players.coins} + ${coins}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.players.playerKey, args.playerKey))
+        .returning({ coins: schema.players.coins });
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        state: "claimed" as const,
+        coins,
+        balance: credited[0]?.coins ?? player.coins + coins,
+        orgName,
+      };
+    },
+  }),
+
+  recordFundraiserPurchase: defineAction({
+    description:
+      "Records a completed fundraiser payment — run ONLY by the Stripe webhook when a checkout carrying a fundraiser marker completes (there is no client path to it). Credits the buyer the pack's coins through the same rules as a regular pack credit (+50 first-purchase bonus on their first-ever credit, largest-pack tier raised), or — for a gift purchase — flips the gift to claimable instead of crediting the buyer. Just Give donations credit no coins. Either way it records the purchase with the supporter's optional name and message and the organization's 50% earnings. A checkout token can only ever be recorded once.",
+    request: z.object({
+      playerKey: z.string().min(8).max(64),
+      slug: z.string().min(1).max(60),
+      checkoutToken: z.string().max(80).nullable(),
+      amountCents: z.number().int().min(1).max(1000000),
+      stripeEventId: z.string().max(120).nullable(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      duplicate: z.boolean(),
+      credited: z.number(),
+      earningsCents: z.number(),
+      giftActivated: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const org = await getFundraiserOrgBySlug(db, args.slug);
+      if (!org) {
+        return { ok: false, duplicate: false, credited: 0, earningsCents: 0, giftActivated: false };
+      }
+      // Resolve the checkout intent the game created for this
+      // payment — it carries the kind, the pack, the gift choice,
+      // and the supporter's name and message.
+      let checkout: typeof schema.fundraiserCheckouts.$inferSelect | null = null;
+      if (args.checkoutToken) {
+        const rows = await db
+          .select()
+          .from(schema.fundraiserCheckouts)
+          .where(eq(schema.fundraiserCheckouts.token, args.checkoutToken))
+          .limit(1);
+        checkout = rows[0] ?? null;
+      }
+      if (checkout && checkout.status === "completed") {
+        return { ok: true, duplicate: true, credited: 0, earningsCents: 0, giftActivated: false };
+      }
+      let kind: "pack" | "give" = "give";
+      let packKey: FundPackKey | null = null;
+      let gift = false;
+      let supporterName: string | null = null;
+      let message: string | null = null;
+      let buyerKey = args.playerKey;
+      if (checkout) {
+        kind = checkout.kind === "pack" ? "pack" : "give";
+        packKey = (checkout.packKey as FundPackKey | null) ?? null;
+        gift = checkout.gift === 1;
+        supporterName = checkout.supporterName;
+        message = checkout.message;
+        buyerKey = checkout.playerKey;
+      } else {
+        // No intent row (e.g. the raw link was shared outside the
+        // game): identify a pack by the amount; anything else is a
+        // Just Give donation.
+        const byAmount = FUND_PACKS.find((p) => p.priceCents === args.amountCents);
+        if (byAmount) {
+          kind = "pack";
+          packKey = byAmount.key;
+        }
+      }
+      const pack = packKey ? FUND_PACKS.find((p) => p.key === packKey) : undefined;
+      const earningsCents = Math.round(args.amountCents * FUND_ORG_SHARE);
+      let credited = 0;
+      let giftActivated = false;
+      if (checkout) {
+        await db
+          .update(schema.fundraiserCheckouts)
+          .set({ status: "completed", completedAt: new Date() })
+          .where(eq(schema.fundraiserCheckouts.id, checkout.id));
+      }
+      if (kind === "pack" && pack && gift && checkout?.giftToken) {
+        // Gift purchase: the coins wait on the gift link for the
+        // friend — the buyer is not credited.
+        const flipped = await db
+          .update(schema.fundraiserGifts)
+          .set({ status: "claimable" })
+          .where(
+            and(
+              eq(schema.fundraiserGifts.token, checkout.giftToken),
+              eq(schema.fundraiserGifts.status, "awaiting-payment"),
+            ),
+          )
+          .returning({ id: schema.fundraiserGifts.id });
+        giftActivated = flipped.length > 0;
+      } else if (kind === "pack" && pack) {
+        const player = await getOrCreatePlayer(db, buyerKey);
+        const bonusAwarded = player.hasPurchased === 1 ? 0 : 50;
+        credited = pack.coins + bonusAwarded;
+        const topPackKey =
+          packRank("pack1200") > packRank(player.topPackKey)
+            ? "pack1200"
+            : player.topPackKey;
+        await db
+          .update(schema.players)
+          .set({
+            coins: sql`${schema.players.coins} + ${credited}`,
+            hasPurchased: 1,
+            topPackKey,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.players.playerKey, buyerKey));
+      }
+      await db
+        .insert(schema.fundraiserPurchases)
+        .values({
+          orgId: org.id,
+          playerKey: buyerKey,
+          checkoutToken: checkout?.token ?? null,
+          stripeEventId: args.stripeEventId,
+          kind,
+          packKey: packKey ?? null,
+          coins: kind === "pack" && pack && !gift ? pack.coins : 0,
+          amountCents: args.amountCents,
+          orgEarningsCents: earningsCents,
+          supporterName,
+          message,
+          giftToken: checkout?.giftToken ?? null,
+        })
+        .onConflictDoNothing({ target: schema.fundraiserPurchases.stripeEventId });
+      ctx.invalidateQueries();
+      return { ok: true, duplicate: false, credited, earningsCents, giftActivated };
     },
   }),
 } satisfies ActionsModule;
