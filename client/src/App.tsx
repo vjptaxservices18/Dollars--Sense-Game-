@@ -2950,6 +2950,14 @@ function FundFaq() {
           <>Please allow 2–5 business days after you submit your application.</>,
         ],
         [
+          "When does our fundraiser start?",
+          <>
+            New fundraisers launch on Fridays. Apply early in the week so
+            your paperwork — the signed agreement and the good-standing
+            check — is done in time for a Friday launch.
+          </>,
+        ],
+        [
           "How much do we earn?",
           <>
             50% of every coin pack and Just Give contribution made through your
@@ -3201,6 +3209,10 @@ function FundraiserSection({
         <span className="font-semibold text-[var(--text)]">
           play.vjptaxservices.com/?apply
         </span>
+      </p>
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        📅 Plan your countdown: new fundraisers launch on Fridays — apply
+        early in the week so your paperwork is done in time.
       </p>
       <p className="font-display mt-4 text-base font-bold">Why this fundraiser exists</p>
       <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
