@@ -2810,7 +2810,7 @@ function FriendsSection({
 // ---------------------------------------------------------------------------
 
 const FUND_DISCLAIMER =
-  "Disclaimer: Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
+  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
 
 const fundMoney = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -2902,7 +2902,7 @@ function FundFaq() {
       items: [
         [
           "Who can apply?",
-          <>Nonprofits, schools, and organizations — not individuals. Applying is free.</>,
+          <>Nonprofits, schools, and organizations — not individuals — that have been in service for at least 3 years. Applying is free.</>,
         ],
         [
           "How long until we’re approved?",
@@ -3016,6 +3016,7 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
   const [payoutMethod, setPayoutMethod] = useState<"bank" | "check" | "zelle">("bank");
   const [payoutDetail, setPayoutDetail] = useState("");
   const [agrees, setAgrees] = useState(false);
+  const [threeYears, setThreeYears] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -3032,6 +3033,7 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
         payoutMethod,
         payoutDetail: payoutDetail.trim() ? payoutDetail.trim() : undefined,
         agreesTerms: agrees,
+        confirmsThreeYears: threeYears,
       }),
     onSuccess: (res) => {
       if (res.ok) {
@@ -3219,6 +3221,18 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
                 ? "Zelle email or phone (business account)"
                 : "Business bank name + last 4 of the account"}
             <input className={inputCls} value={payoutDetail} onChange={(e) => setPayoutDetail(e.target.value)} maxLength={300} aria-label="Payout details" />
+          </label>
+          <label className="flex items-start gap-2 text-sm text-[var(--dim)]">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={threeYears}
+              onChange={(e) => setThreeYears(e.target.checked)}
+              aria-label="Our organization has been in service for at least 3 years"
+            />
+            <span>
+              Our organization has been in service for at least 3 years.
+            </span>
           </label>
           <label className="flex items-start gap-2 text-sm text-[var(--dim)]">
             <input

@@ -531,6 +531,11 @@ export const fundraiserApplications = sqliteTable("fundraiser_applications", {
   payoutMethod: text("payout_method").notNull(), // "bank" | "check" | "zelle"
   payoutDetail: text("payout_detail"),
   agreesTerms: integer("agrees_terms").notNull().default(0),
+  // 1 when the applicant confirmed the eligibility rule (Vonya,
+  // Dec 29, 2026): the organization has been in service for at
+  // least 3 years. The submit action refuses the application
+  // without this confirmation.
+  confirmsThreeYears: integer("confirms_three_years").notNull().default(0),
   // 1 once Vonya has the org's completed Form W-9 on file. This
   // fundraiser pays out real money, so the payout is released only
   // once the W-9 is in — she flips this in the admin panel when the

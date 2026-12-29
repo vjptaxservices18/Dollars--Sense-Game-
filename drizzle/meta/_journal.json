@@ -232,6 +232,13 @@
       "when": 1797390254921,
       "tag": "0033_add_fundraiser_w9",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1797476654921,
+      "tag": "0034_add_fundraiser_three_years",
+      "breakpoints": true
     }
   ]
 }

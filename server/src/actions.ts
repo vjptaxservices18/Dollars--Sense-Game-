@@ -5114,7 +5114,7 @@ export const Actions = {
 
   submitFundraiserApplication: defineAction({
     description:
-      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals. The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
+      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals — and the organization must have been in service for at least 3 years (Vonya, Dec 29, 2026): the applicant confirms that with a required checkbox, and a submission without the confirmation is refused. The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
     request: z.object({
       playerKey: z.string().min(8).max(64),
       orgName: z.string().trim().min(2).max(120),
@@ -5126,6 +5126,7 @@ export const Actions = {
       payoutMethod: z.enum(["bank", "check", "zelle"]),
       payoutDetail: z.string().trim().max(300).optional(),
       agreesTerms: z.boolean(),
+      confirmsThreeYears: z.boolean(),
     }),
     response: z.object({
       ok: z.boolean(),
@@ -5134,6 +5135,13 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await getOrCreatePlayer(db, args.playerKey);
+      if (!args.confirmsThreeYears) {
+        return {
+          ok: false,
+          error:
+            "Fundraisers are open to organizations that have been in service for at least 3 years — please check the box confirming your organization qualifies.",
+        };
+      }
       if (!args.agreesTerms) {
         return {
           ok: false,
@@ -5174,6 +5182,7 @@ export const Actions = {
         payoutMethod: args.payoutMethod,
         payoutDetail: args.payoutDetail ? args.payoutDetail : null,
         agreesTerms: 1,
+        confirmsThreeYears: 1,
         status: "pending",
         applicantPlayerKey: args.playerKey,
       });
