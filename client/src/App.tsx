@@ -3262,6 +3262,34 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
   );
 }
 
+// A small permanent Google-review ask for the Vault (Dec 29, 2026),
+// shown under the Fundraiser section. Reads Vonya's review link from
+// the owner settings; renders nothing when she has cleared it. A
+// plain ask only — no reward is ever offered for a review.
+function GoogleReviewLine() {
+  const settings = useQuery({
+    queryKey: ["owner-settings"],
+    queryFn: () => api.getSettings({}),
+  });
+  const link =
+    settings.data?.settings.find((s) => s.key === "google_review_link")?.value.trim() ??
+    "";
+  if (!link) return null;
+  return (
+    <p className="text-center text-sm text-[var(--dim)]">
+      ⭐ Enjoying Dollars &amp; Sense?{" "}
+      <a
+        href={link}
+        target="_blank"
+        rel="noreferrer"
+        className="font-semibold text-[var(--accent)] underline"
+      >
+        Leave VJP Tax &amp; Financial Services a Google review
+      </a>
+    </p>
+  );
+}
+
 // The organization's public fundraiser page (?fund=SLUG): branded
 // header, the packs, Just Give, optional supporter name/message,
 // gift-the-coins, pass-it-on sharing, and the supporter wall.
@@ -3656,6 +3684,20 @@ function FundraiserDashboardPage({
                     5–7 business days count from when we receive it — your
                     welcome email has the link to the official IRS form and
                     where to send it.
+                  </p>
+                )}
+                {data.reviewLink && (
+                  <p className="mt-2 text-sm text-[var(--text)]">
+                    ⭐ Enjoyed your fundraiser?{" "}
+                    <a
+                      href={data.reviewLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-[var(--accent)] underline"
+                    >
+                      Leave VJP Tax &amp; Financial Services a Google review
+                    </a>{" "}
+                    — and please share the link with your supporters.
                   </p>
                 )}
               </div>
@@ -4866,6 +4908,8 @@ function VaultView({
       <FriendsSection player={player} playerKey={playerKey} onInviteCode={onInviteCode} />
 
       <FundraiserSection playerKey={playerKey} />
+
+      <GoogleReviewLine />
 
       <VaultFold
         title="🚗 Car Accessories"
@@ -34651,6 +34695,11 @@ const SETTING_LABELS: Record<string, { label: string; hint: string; kind: "url" 
     hint: "The code you type to open the fundraiser applications view below. Pick something only you know. Blank = the admin view stays closed.",
     kind: "text",
   },
+  google_review_link: {
+    label: "Google review link",
+    hint: "Your Google review link. It appears in the fundraiser-ended email, on an organization's dashboard when their fundraiser ends, and as a small line in the Vault — a plain ask, never a reward for reviewing. Clear it to hide those asks.",
+    kind: "url",
+  },
 };
 
 const SETTING_ORDER = [
@@ -34664,6 +34713,7 @@ const SETTING_ORDER = [
   "fundraiser_link_5000",
   "fundraiser_link_give",
   "fundraiser_admin_code",
+  "google_review_link",
   "price_pack100",
   "price_pack550",
   "price_pack1200",

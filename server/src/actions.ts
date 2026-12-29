@@ -10,6 +10,7 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import {
+  GOOGLE_REVIEW_LINK_DEFAULT,
   emailConfigured,
   getFundraiserEmailLog,
   listFundraiserEmails,
@@ -370,6 +371,12 @@ const SETTING_DEFAULTS: Record<string, string> = {
   // / decline applications). Blank = the admin view stays closed
   // until she sets one here. Stored like every other owner setting.
   fundraiser_admin_code: "",
+  // Vonya's Google review link (Dec 29, 2026). Defaults to her
+  // official g.page review link so the review asks — in the
+  // fundraiser-ended email, on the org dashboard's ended state,
+  // and as a small line in the Vault — work immediately. She can
+  // replace it in Owner settings; clearing it hides the asks.
+  google_review_link: GOOGLE_REVIEW_LINK_DEFAULT,
 };
 
 // ---- Helpers --------------------------------------------------------------
@@ -5607,7 +5614,7 @@ export const Actions = {
 
   getFundraiserDashboard: defineAction({
     description:
-      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give donations, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days after the fundraiser ends and the org's W-9 is on file (counted from the W-9's arrival when that comes later), by the method the org chose. It also reports whether the org's Form W-9 is on file, so the dashboard can note that the payout goes out once the W-9 is in.",
+      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give donations, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days after the fundraiser ends and the org's W-9 is on file (counted from the W-9's arrival when that comes later), by the method the org chose. It also reports whether the org's Form W-9 is on file, so the dashboard can note that the payout goes out once the W-9 is in, and Vonya's Google review link (the google_review_link owner setting, blank when she has cleared it) so the ended state can carry the plain review ask.",
     request: z.object({ token: z.string().min(8).max(80) }),
     response: z.object({
       found: z.boolean(),
@@ -5620,6 +5627,7 @@ export const Actions = {
       expiresAt: z.string().nullable(),
       payoutMethod: z.string().nullable(),
       w9OnFile: z.boolean(),
+      reviewLink: z.string(),
       playersJoined: z.number(),
       shares: z.number(),
       purchaseCount: z.number(),
@@ -5660,6 +5668,7 @@ export const Actions = {
         expiresAt: null,
         payoutMethod: null,
         w9OnFile: false,
+        reviewLink: "",
         playersJoined: 0,
         shares: 0,
         purchaseCount: 0,
@@ -5678,6 +5687,7 @@ export const Actions = {
       }
       const totals = await getFundraiserTotals(db, org.id);
       const supporters = await getFundraiserSupporters(db, org.id, 25);
+      const have = await ensureSettings(db);
       return {
         found: true,
         orgName: org.orgName,
@@ -5691,6 +5701,7 @@ export const Actions = {
           org.expiresAt != null ? new Date(org.expiresAt).toISOString() : null,
         payoutMethod: org.payoutMethod,
         w9OnFile: org.w9OnFile === 1,
+        reviewLink: (have.get("google_review_link") ?? "").trim(),
         playersJoined: totals.playersJoined,
         shares: totals.shares,
         purchaseCount: totals.purchaseCount,

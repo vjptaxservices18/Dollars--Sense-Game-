@@ -7,7 +7,9 @@
 //     is on file — the email links the official IRS form and asks
 //     the org to email it back to info@vjptaxservices.com).
 //   * "ended" — sent once when the org's 10 days run out, with the
-//     final summary and payout timing.
+//     final summary and payout timing, plus a plain thank-you ask
+//     for a Google review (no incentive — just the ask and Vonya's
+//     review link from the `google_review_link` owner setting).
 //
 // Sending goes through a transactional email HTTP API configured
 // PURELY by environment variables (Resend-compatible):
@@ -90,6 +92,25 @@ function emailFromHeader(): string {
 function publicBaseUrl(): string {
   const raw = (process.env.PUBLIC_BASE_URL ?? "").trim() || "https://play.vjptaxservices.com";
   return raw.replace(/\/+$/, "");
+}
+
+// Vonya's official Google review link (Dec 29, 2026). It is the
+// DEFAULT for the owner-editable `google_review_link` setting (see
+// SETTING_DEFAULTS in actions.ts, which seeds from this constant):
+// the review asks work out of the box, Vonya can replace the link
+// in Owner settings any time, and clearing the setting hides every
+// review ask gracefully.
+export const GOOGLE_REVIEW_LINK_DEFAULT =
+  "https://g.page/r/CQiIHZzRLUDMEBM/review";
+
+export async function getGoogleReviewLink(db: Db): Promise<string> {
+  const rows = await db
+    .select()
+    .from(schema.settings)
+    .where(eq(schema.settings.key, "google_review_link"));
+  const row = rows[0];
+  if (!row) return GOOGLE_REVIEW_LINK_DEFAULT;
+  return row.value.trim();
 }
 
 export function fundraiserLinks(org: FundraiserApplicationRow): {
@@ -312,6 +333,7 @@ export async function sendFundraiserEndedEmail(
 ): Promise<FundraiserEmailOutcome> {
   if (!emailConfigured()) return NOT_CONFIGURED;
   const { dashboardUrl } = fundraiserLinks(org);
+  const reviewLink = await getGoogleReviewLink(db);
   const subject = `Your fundraiser has ended — here's your summary, ${org.orgName} 🎉`;
   const paragraphs = [
     `Hi ${org.contactName},`,
@@ -329,6 +351,15 @@ export async function sendFundraiserEndedEmail(
           `Your payout of ${money(totals.earningsCents)} will be on its way within 5–7 business days once your W-9 is on file, by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application. The 5–7 business days count from when we receive your W-9.`,
           "If you haven't sent it yet: download the official IRS Form W-9 here — https://www.irs.gov/pub/irs-pdf/fw9.pdf — fill it in, sign it, and email it back to us at info@vjptaxservices.com. One reminder: payout accounts must be business accounts in your organization's name.",
         ].join("\n"),
+    ...(reviewLink
+      ? [
+          [
+            "Thank you for fundraising with us! 💛",
+            "If Dollars & Sense was a blessing to your organization, would you leave VJP Tax & Financial Services a Google review — and share the link with your supporters who took part?",
+            reviewLink,
+          ].join("\n"),
+        ]
+      : []),
     ...(dashboardUrl
       ? [`You can see the full breakdown any time on your dashboard:\n${dashboardUrl}`]
       : []),
