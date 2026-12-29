@@ -2943,7 +2943,7 @@ function FundFaq() {
       items: [
         [
           "Who can apply?",
-          <>Nonprofits, schools, and organizations — not individuals or sole proprietors — that have been in service for at least 3 years and have annual revenue of $1,000,000 or less. Applying is free.</>,
+          <>Nonprofits, schools, and community organizations that have been in service for at least 3 years and have annual revenue of $1,000,000 or less. Applying is free.<br /><br /><strong>Not eligible:</strong> individuals, sole proprietors, for-profit businesses, organizations in service less than 3 years, and organizations with revenue over $1,000,000.</>,
         ],
         [
           "How long until we’re approved?",
