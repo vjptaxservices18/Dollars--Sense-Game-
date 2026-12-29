@@ -124,6 +124,13 @@ export function fundraiserLinks(org: FundraiserApplicationRow): {
   };
 }
 
+// A staff member's personal access link (Vonya, Dec 29, 2026). The
+// token in it is the whole credential for the LIMITED fundraiser
+// support panel — see the staff actions in actions.ts.
+export function staffInviteUrl(token: string): string {
+  return `${publicBaseUrl()}/?staff=${token}`;
+}
+
 // ---- Provider call ---------------------------------------------------------
 
 async function postEmail(args: {
@@ -286,6 +293,54 @@ const SIGN_OFF = [
   "“Stress Less. Live More.”",
   "Long Beach, CA · 562-249-8046",
 ].join("\n");
+
+// ---- Staff invite email ------------------------------------------------------
+// Sent when Vonya creates a staff access link in the fundraiser
+// admin panel (Vonya, Dec 29, 2026 — the first is for her intern
+// Sofia). Unlike the two org emails this is NOT logged in
+// fundraiser_emails (that log is per-organization); the outcome is
+// reported straight back to the admin panel so Vonya knows whether
+// it went out or she should copy the link herself. With email not
+// configured, nothing is sent and the panel shows the link to copy.
+
+export interface StaffInviteEmailOutcome {
+  configured: boolean;
+  sent: boolean;
+  error: string | null;
+}
+
+export async function sendFundraiserStaffInviteEmail(
+  toEmail: string,
+  token: string,
+): Promise<StaffInviteEmailOutcome> {
+  if (!emailConfigured()) return { configured: false, sent: false, error: null };
+  const link = staffInviteUrl(token);
+  const subject = "Your staff access to Coins for a Cause fundraisers 🛠️";
+  const paragraphs = [
+    "Hello,",
+    "Vonya McCoy has given you staff access to help run Coins for a Cause fundraisers in Dollars & Sense: The Game.",
+    `Your personal staff link — open it any time to reach your support panel:\n${link}`,
+    [
+      "From your panel you can:",
+      "• See the fundraiser applications and approved organizations.",
+      "• Check off the paperwork boxes as they come in — W-9 on file, agreement signed, and verified in good standing.",
+      "• Open and print an organization's payout statement.",
+    ].join("\n"),
+    "Approving and declining fundraisers stays with Vonya — when an application shows “Ready for Vonya to approve,” she takes it from there.",
+    "Please keep this link private: it is your personal key to the support panel, and it works only for you. If it ever stops working, ask Vonya — she can send you a fresh one.",
+    SIGN_OFF,
+  ];
+  const result = await postEmail({
+    to: toEmail,
+    subject,
+    text: paragraphs.join("\n\n"),
+    html: htmlFromParagraphs(paragraphs),
+  });
+  if (!result.ok) {
+    console.error(`[staff-invite] email to ${toEmail} failed: ${result.error}`);
+  }
+  return { configured: true, sent: result.ok, error: result.error };
+}
 
 // ---- The two emails --------------------------------------------------------
 

@@ -425,7 +425,8 @@ type View =
   | "settings"
   | "owner"
   | "fundraiser"
-  | "orgdash";
+  | "orgdash"
+  | "staff";
 
 const PLAYER_KEY_STORAGE = "ds-game-player-key";
 // Public-launch accounts: the session token for the signed-in email
@@ -444,6 +445,10 @@ const INVITE_STORAGE = "ds-game-invite-code";
 const FUND_SLUG_STORAGE = "ds-game-fund-slug";
 const FUND_GIFT_STORAGE = "ds-game-fund-gift-token";
 const FUND_ORG_STORAGE = "ds-game-fund-org-token";
+// A staff member's personal access token (?staff=…, Dec 29, 2026):
+// captured the same way. It opens ONLY the limited fundraiser
+// support panel — never Owner settings or approvals.
+const FUND_STAFF_STORAGE = "ds-game-fund-staff-token";
 
 function getPlayerKey(): string {
   try {
@@ -4743,6 +4748,7 @@ function FundraiserAdmin() {
               </div>
             ))}
           </div>
+          <StaffAccessManager code={code} />
           <button
             type="button"
             className="mt-3 text-sm font-bold text-[var(--dim)] underline"
@@ -4760,6 +4766,422 @@ function FundraiserAdmin() {
         </>
       )}
     </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Staff access (Vonya, Dec 29, 2026): a LIMITED fundraiser-support
+// role, separate from Vonya's owner access. She creates a personal
+// staff link per helper in the admin panel (StaffAccessManager
+// below); the link (?staff=<token>) opens FundraiserStaffPanel —
+// read the applications, flip the three paperwork checkboxes, print
+// payout statements. No approve/decline anywhere in it: when both
+// approval gates are checked the card simply says it is ready for
+// Vonya. The server enforces all of this — the staff actions are
+// the only ones a staff token can call.
+// ---------------------------------------------------------------------------
+
+function FundraiserStaffPanel({ token }: { token: string }) {
+  const queryClient = useQueryClient();
+  const panel = useQuery({
+    queryKey: ["fundraiser-staff-panel", token],
+    queryFn: () => api.getFundraiserStaffPanel({ staffToken: token }),
+    retry: false,
+  });
+  const [note, setNote] = useState<string | null>(null);
+  const invalidate = () =>
+    void queryClient.invalidateQueries({ queryKey: ["fundraiser-staff-panel", token] });
+  const w9 = useMutation({
+    mutationFn: async (args: { id: number; w9OnFile: boolean }) =>
+      await api.staffSetFundraiserW9OnFile({
+        staffToken: token,
+        applicationId: args.id,
+        w9OnFile: args.w9OnFile,
+      }),
+    onSuccess: (res) => {
+      if (!res.ok) setNote(res.error ?? "That didn't go through.");
+      invalidate();
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
+  const agreement = useMutation({
+    mutationFn: async (args: { id: number; agreementSigned: boolean }) =>
+      await api.staffSetFundraiserAgreementSigned({
+        staffToken: token,
+        applicationId: args.id,
+        agreementSigned: args.agreementSigned,
+      }),
+    onSuccess: (res) => {
+      if (!res.ok) setNote(res.error ?? "That didn't go through.");
+      invalidate();
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
+  const verified = useMutation({
+    mutationFn: async (args: { id: number; verifiedGoodStanding: boolean }) =>
+      await api.staffSetFundraiserVerifiedGoodStanding({
+        staffToken: token,
+        applicationId: args.id,
+        verifiedGoodStanding: args.verifiedGoodStanding,
+      }),
+    onSuccess: (res) => {
+      if (!res.ok) setNote(res.error ?? "That didn't go through.");
+      invalidate();
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
+  const [statementFor, setStatementFor] = useState<number | null>(null);
+  const statement = useQuery({
+    queryKey: ["fundraiser-staff-statement", token, statementFor],
+    queryFn: () =>
+      api.staffGetFundraiserPayoutStatement({
+        staffToken: token,
+        applicationId: statementFor ?? 0,
+      }),
+    enabled: statementFor != null,
+  });
+
+  if (panel.isPending) {
+    return <p className="text-[var(--dim)]">Opening your staff panel…</p>;
+  }
+  if (!panel.data?.ok) {
+    return (
+      <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-bold">🛠️ Fundraiser support</h2>
+        <p className="mt-2 font-semibold text-[var(--danger)]" role="alert">
+          {panel.data?.error ??
+            "This staff link is no longer active — please ask Vonya for a fresh one."}
+        </p>
+      </section>
+    );
+  }
+  const applications = panel.data.applications;
+  return (
+    <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+      <h2 className="font-display text-xl font-bold">🛠️ Fundraiser support</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        You&rsquo;re helping run Coins for a Cause fundraisers
+        {panel.data.staffEmail ? (
+          <>
+            {" "}as <span className="font-semibold text-[var(--text)]">{panel.data.staffEmail}</span>
+          </>
+        ) : null}
+        . You can check off the paperwork as it comes in and print payout
+        statements. Approving and declining fundraisers stays with Vonya —
+        when a card says “Ready for Vonya to approve,” she takes it from
+        there.
+      </p>
+      {note && (
+        <p className="mt-2 font-semibold text-[var(--mint)]" role="status">
+          {note}
+        </p>
+      )}
+      {applications.length === 0 && (
+        <p className="mt-2 text-sm text-[var(--dim)]">No applications yet.</p>
+      )}
+      <div className="mt-3 flex flex-col gap-2">
+        {applications.map((a) => (
+          <div
+            key={a.id}
+            className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-4 py-3"
+          >
+            <p className="font-display font-bold">
+              {a.orgName}{" "}
+              <span className="text-sm font-semibold text-[var(--dim)]">
+                · {a.orgType} · {a.status}
+              </span>
+            </p>
+            <p className="mt-0.5 text-sm text-[var(--dim)]">
+              {a.contactName} · {a.email}
+              {a.phone ? ` · ${a.phone}` : ""}
+              {a.ein ? ` · EIN ${a.ein}` : ""}
+            </p>
+            <p className="text-sm text-[var(--dim)]">
+              Rounds this year: {a.roundsThisYear} of 2
+            </p>
+            <p className="text-sm text-[var(--dim)]">
+              Payout: {a.payoutMethod}
+              {a.payoutDetail ? ` — ${a.payoutDetail}` : ""}
+            </p>
+            {a.status === "pending" && (
+              <>
+                <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                  <input
+                    type="checkbox"
+                    checked={a.agreementSigned}
+                    disabled={agreement.isPending}
+                    onChange={(e) => agreement.mutate({ id: a.id, agreementSigned: e.target.checked })}
+                    aria-label={`Agreement signed for ${a.orgName}`}
+                  />
+                  ✍️ Agreement signed
+                  <span className="font-normal text-[var(--dim)]">
+                    {a.agreementSigned
+                      ? "— signed copy is back"
+                      : "— waiting for the signed copy"}
+                  </span>
+                </label>
+                <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                  <input
+                    type="checkbox"
+                    checked={a.verifiedGoodStanding}
+                    disabled={verified.isPending}
+                    onChange={(e) => verified.mutate({ id: a.id, verifiedGoodStanding: e.target.checked })}
+                    aria-label={`Verified in good standing for ${a.orgName}`}
+                  />
+                  ✅ Verified in good standing
+                  <span className="font-normal text-[var(--dim)]">
+                    {a.verifiedGoodStanding
+                      ? "— checked in the IRS exempt search + CA Attorney General registry"
+                      : "— not verified yet"}
+                  </span>
+                </label>
+                {a.agreementSigned && a.verifiedGoodStanding ? (
+                  <p className="mt-2 inline-block rounded-full bg-[var(--accent)] px-3 py-1 text-sm font-black text-[var(--accent-ink)]" role="status">
+                    ✅ Ready for Vonya to approve
+                  </p>
+                ) : (
+                  <p className="mt-2 text-sm text-[var(--dim)]">
+                    Once both boxes above are checked, this application is
+                    ready for Vonya to approve.
+                  </p>
+                )}
+              </>
+            )}
+            {a.slug && (
+              <div className="mt-2 flex flex-col gap-1 text-sm">
+                <p className="break-all">
+                  🔗 Fundraiser link: {`${window.location.origin}/?fund=${a.slug}`}
+                </p>
+                {a.expiresAt && (
+                  <p className="text-[var(--dim)]">
+                    Ends {new Date(a.expiresAt).toLocaleDateString()} — payout 5–7
+                    business days after.
+                  </p>
+                )}
+              </div>
+            )}
+            {a.slug && (
+              <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                <input
+                  type="checkbox"
+                  checked={a.w9OnFile}
+                  disabled={w9.isPending}
+                  onChange={(e) => w9.mutate({ id: a.id, w9OnFile: e.target.checked })}
+                  aria-label={`W-9 on file for ${a.orgName}`}
+                />
+                📄 W-9 on file
+                <span className="font-normal text-[var(--dim)]">
+                  {a.w9OnFile
+                    ? "— payout is ready to go out"
+                    : "— payout waits until it's in"}
+                </span>
+              </label>
+            )}
+            {a.slug && (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => setStatementFor(statementFor === a.id ? null : a.id)}
+                  className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--text)]"
+                >
+                  🧾 Payout statement
+                </button>
+                {statementFor === a.id && statement.isPending && (
+                  <p className="mt-2 text-sm text-[var(--dim)]">Loading statement…</p>
+                )}
+                {statementFor === a.id && statement.data && !statement.data.ok && (
+                  <p className="mt-2 text-sm font-semibold text-[var(--danger)]" role="alert">
+                    {statement.data.error ?? "That statement didn't load."}
+                  </p>
+                )}
+                {statementFor === a.id && statement.data?.statement && (
+                  <FundraiserPayoutStatement
+                    s={statement.data.statement}
+                    onClose={() => setStatementFor(null)}
+                  />
+                )}
+              </div>
+            )}
+            {a.emails.length > 0 && (
+              <div className="mt-2 flex flex-col gap-0.5 text-sm text-[var(--dim)]">
+                {a.emails.map((e) => (
+                  <p key={e.kind}>
+                    ✉️ {e.kind === "welcome" ? "Welcome email" : "Fundraiser-ended email"}{" "}
+                    {e.status === "sent"
+                      ? `sent to ${e.recipient}${e.sentAt ? ` · ${new Date(e.sentAt).toLocaleDateString()}` : ""}`
+                      : e.status === "failed"
+                        ? `didn't go through${e.error ? ` — ${e.error}` : ""}. Let Vonya know to send the links by hand.`
+                        : "sending…"}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// Owner-side staff management, inside the fundraiser admin panel:
+// Vonya enters a helper's email, the game creates their personal
+// staff link and emails it to them (and shows it here to copy), and
+// she can revoke a link at any time.
+function StaffAccessManager({ code }: { code: string }) {
+  const queryClient = useQueryClient();
+  const [email, setEmail] = useState("");
+  const [note, setNote] = useState<string | null>(null);
+  const [lastLink, setLastLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const list = useQuery({
+    queryKey: ["fundraiser-staff-list", code],
+    queryFn: () => api.listFundraiserStaffAccess({ adminCode: code }),
+    enabled: code.length > 0,
+  });
+  const invalidate = () =>
+    void queryClient.invalidateQueries({ queryKey: ["fundraiser-staff-list", code] });
+  const create = useMutation({
+    mutationFn: async (addr: string) =>
+      await api.createFundraiserStaffAccess({ adminCode: code, email: addr }),
+    onSuccess: (res) => {
+      if (res.ok && res.link) {
+        setLastLink(res.link);
+        setCopied(false);
+        if (res.emailSent) {
+          setNote(
+            res.alreadyExisted
+              ? "That helper already had a live staff link — the invite email was re-sent with the same link."
+              : "Staff link created and emailed to them. You can also copy it below and send it yourself.",
+          );
+        } else if (res.emailConfigured) {
+          setNote("Staff link created, but the invite email didn't go through — copy the link below and send it to them yourself.");
+        } else {
+          setNote("Staff link created. Email isn't set up yet, so copy the link below and send it to them yourself.");
+        }
+        setEmail("");
+      } else {
+        setNote(res.error ?? "That didn't go through.");
+      }
+      invalidate();
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
+  const revoke = useMutation({
+    mutationFn: async (staffId: number) =>
+      await api.revokeFundraiserStaffAccess({ adminCode: code, staffId }),
+    onSuccess: (res) => {
+      setNote(res.ok ? "Staff link revoked — it stops working right away." : (res.error ?? "That didn't go through."));
+      invalidate();
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
+  const copyLink = (text: string) => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2500);
+        },
+        () => setCopied(false),
+      );
+    }
+  };
+  return (
+    <div className="mt-5 border-t border-[var(--border)] pt-4">
+      <h4 className="font-display text-base font-bold">👩‍💻 Staff access</h4>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Give a helper (like Sofia) a personal staff link for fundraiser
+        support. Staff can see the applications, check off the W-9 /
+        agreement / verification boxes, and print payout statements —
+        they can NOT approve or decline, and the link opens nothing
+        else. One link per person; revoke it any time and it stops
+        working right away.
+      </p>
+      <form
+        className="mt-3 flex flex-wrap gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (email.trim()) create.mutate(email.trim());
+        }}
+      >
+        <input
+          className="min-w-52 flex-1 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[var(--text)]"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="Staff email — e.g. sofia@vjptaxservices.com"
+          aria-label="Staff email"
+          inputMode="email"
+        />
+        <button
+          type="submit"
+          disabled={create.isPending || !email.trim()}
+          className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-display text-sm font-black text-[var(--accent-ink)] disabled:opacity-50"
+        >
+          Create staff access &amp; email the link
+        </button>
+      </form>
+      {note && (
+        <p className="mt-2 font-semibold text-[var(--mint)]" role="status">
+          {note}
+        </p>
+      )}
+      {lastLink && (
+        <p className="mt-2 break-all text-sm">
+          🔗 Staff link: {lastLink}{" "}
+          <button
+            type="button"
+            className="font-bold text-[var(--accent)] underline"
+            onClick={() => copyLink(lastLink)}
+          >
+            {copied ? "Copied ✓" : "Copy"}
+          </button>
+        </p>
+      )}
+      {list.data?.ok && list.data.staff.length > 0 && (
+        <div className="mt-3 flex flex-col gap-2">
+          {list.data.staff.map((s) => (
+            <div
+              key={s.id}
+              className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-4 py-3 text-sm"
+            >
+              <p className="font-display font-bold">
+                {s.email}{" "}
+                <span className="font-semibold text-[var(--dim)]">
+                  · {s.revokedAt ? "revoked" : "active"}
+                </span>
+              </p>
+              <p className="text-[var(--dim)]">
+                Created {new Date(s.createdAt).toLocaleDateString()} ·{" "}
+                {s.lastUsedAt
+                  ? `Last used ${new Date(s.lastUsedAt).toLocaleString()}`
+                  : "Not used yet"}
+                {s.revokedAt
+                  ? ` · Revoked ${new Date(s.revokedAt).toLocaleDateString()}`
+                  : ""}
+              </p>
+              {!s.revokedAt && s.link && (
+                <p className="mt-1 flex flex-wrap items-center gap-2">
+                  <span className="break-all">🔗 {s.link}</span>
+                  <button
+                    type="button"
+                    disabled={revoke.isPending}
+                    onClick={() => revoke.mutate(s.id)}
+                    className="rounded-full bg-[var(--surface)] px-3 py-1 text-xs font-bold text-[var(--danger)] disabled:opacity-50"
+                  >
+                    Revoke
+                  </button>
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -6132,15 +6554,24 @@ export function App() {
         fund: q.get("fund"),
         gift: q.get("gift"),
         org: q.get("org"),
+        staff: q.get("staff"),
         apply,
       };
     } catch {
-      return { fund: null, gift: null, org: null, apply: false };
+      return { fund: null, gift: null, org: null, staff: null, apply: false };
     }
   });
   const arrivedViaFundLink = Boolean(
-    fundLinkArrival.fund || fundLinkArrival.gift || fundLinkArrival.org,
+    fundLinkArrival.fund ||
+      fundLinkArrival.gift ||
+      fundLinkArrival.org ||
+      fundLinkArrival.staff,
   );
+  // A staff link arrival (?staff=…, Dec 29, 2026) routes to the
+  // limited fundraiser support panel once the cover is down (it
+  // starts down for these arrivals, like the other fundraiser
+  // links). Keys off the URL on this load only.
+  const arrivedViaStaffLink = Boolean(fundLinkArrival.staff);
   // ?apply (Dec 29, 2026): the outreach deep link
   // (play.vjptaxservices.com/?apply) — an organization following it
   // lands straight on the Coins for a Cause application form in
@@ -6154,6 +6585,9 @@ export function App() {
   );
   const [fundOrgToken] = useState<string | null>(() =>
     captureFundParam("org", FUND_ORG_STORAGE),
+  );
+  const [fundStaffToken] = useState<string | null>(() =>
+    captureFundParam("staff", FUND_STAFF_STORAGE),
   );
   const clearFundGift = useCallback(() => {
     try {
@@ -6383,6 +6817,16 @@ export function App() {
     applyRoutedRef.current = true;
     go("vault");
   }, [splashOpen, arrivedViaApply, go]);
+
+  // Landing on a staff link (?staff=…) routes the app to the
+  // limited fundraiser support panel. Runs once per load, and only
+  // for a link that arrived in the URL on this load.
+  const staffRoutedRef = useRef(false);
+  useEffect(() => {
+    if (splashOpen || !arrivedViaStaffLink || !fundStaffToken || staffRoutedRef.current) return;
+    staffRoutedRef.current = true;
+    go("staff");
+  }, [splashOpen, arrivedViaStaffLink, fundStaffToken, go]);
 
   const player = state.data?.player;
   const shop = state.data?.shop;
@@ -6819,6 +7263,15 @@ export function App() {
               <p className="text-[var(--dim)]">
                 That dashboard link is missing its key — please open the exact
                 link from your approval email.
+              </p>
+            )}
+            {view === "staff" && fundStaffToken && (
+              <FundraiserStaffPanel token={fundStaffToken} />
+            )}
+            {view === "staff" && !fundStaffToken && (
+              <p className="text-[var(--dim)]">
+                That staff link is missing its key — please open the exact
+                link from your staff invite email.
               </p>
             )}
           </>

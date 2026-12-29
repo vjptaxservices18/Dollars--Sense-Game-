@@ -15,7 +15,9 @@ import {
   getFundraiserEmailLog,
   listFundraiserEmails,
   sendFundraiserEndedEmail,
+  sendFundraiserStaffInviteEmail,
   sendFundraiserWelcomeEmail,
+  staffInviteUrl,
 } from "./email";
 
 // ---- Shared catalog -------------------------------------------------------
@@ -1075,6 +1077,178 @@ async function fundraiserAdminOk(db: Db, adminCode: string): Promise<boolean> {
   return saved.length > 0 && adminCode.trim() === saved;
 }
 
+// ---- Staff access (Vonya, Dec 29, 2026) ------------------------------------
+// A LIMITED fundraiser-support role, separate from Vonya's owner
+// access: she creates a personal staff link per helper (the first
+// is for her intern Sofia) in the admin panel, and the link's token
+// is the whole credential for the staff actions below. Staff may
+// read the applications list, flip the three paperwork checkboxes,
+// and open payout statements — and NOTHING else: there is no staff
+// review action (approving/declining stays with Vonya), and a staff
+// token is not the admin code, so every owner action keeps
+// refusing it. Revoking a row kills its link at once.
+
+type StaffAccessRow = typeof schema.staffAccess.$inferSelect;
+
+async function getStaffByToken(
+  db: Db,
+  token: string,
+): Promise<StaffAccessRow | null> {
+  const clean = (token ?? "").trim();
+  if (!clean) return null;
+  const rows = await db
+    .select()
+    .from(schema.staffAccess)
+    .where(eq(schema.staffAccess.token, clean))
+    .limit(1);
+  const row = rows[0];
+  if (!row || row.revokedAt != null) return null;
+  if (row.role !== "fundraiser_support") return null;
+  return row;
+}
+
+// The staff gate for every staff action: resolves the token to a
+// live staff row and stamps last_used_at (throttled to one write a
+// minute — the panel polls). Returns null for an unknown, revoked,
+// or wrong-role token; callers answer with the one plain message.
+async function requireStaff(
+  db: Db,
+  token: string,
+): Promise<StaffAccessRow | null> {
+  const row = await getStaffByToken(db, token);
+  if (!row) return null;
+  const now = Date.now();
+  if (row.lastUsedAt == null || now - row.lastUsedAt.getTime() > 60_000) {
+    await db
+      .update(schema.staffAccess)
+      .set({ lastUsedAt: new Date(now) })
+      .where(eq(schema.staffAccess.id, row.id));
+  }
+  return row;
+}
+
+const STAFF_LINK_DEAD =
+  "This staff link is no longer active — please ask Vonya for a fresh one.";
+
+// The applications list both admin views render (owner panel and
+// staff panel). One builder so the two views can never drift; the
+// org's private dashboard token is only included for the owner —
+// staff support never needs it.
+async function buildFundraiserApplicationList(
+  db: Db,
+  opts: { includeDashboardToken: boolean },
+) {
+  const rows = await db
+    .select()
+    .from(schema.fundraiserApplications)
+    .orderBy(desc(schema.fundraiserApplications.id));
+  const sorted = [...rows].sort((a, b) => {
+    const rank = (s: string) => (s === "pending" ? 0 : s === "approved" ? 1 : 2);
+    return rank(a.status) - rank(b.status) || b.id - a.id;
+  });
+  const emailsByOrg = new Map<number, Awaited<ReturnType<typeof listFundraiserEmails>>>();
+  for (const a of sorted) {
+    emailsByOrg.set(a.id, await listFundraiserEmails(db, a.id));
+  }
+  // Rounds this calendar year per organization (EIN-keyed, email
+  // fallback) — the 2-per-year limit at a glance.
+  const approvedRows = rows.filter((a) => a.status === "approved");
+  const thisYear = new Date().getFullYear();
+  const roundsById = new Map<number, number>();
+  for (const a of sorted) {
+    roundsById.set(
+      a.id,
+      fundraiserRoundsInYear(
+        fundraiserRoundsForOrg(approvedRows, a.ein, a.email),
+        thisYear,
+      ),
+    );
+  }
+  return sorted.map((a) => ({
+    id: a.id,
+    orgName: a.orgName,
+    orgType: a.orgType,
+    ein: a.ein,
+    contactName: a.contactName,
+    email: a.email,
+    phone: a.phone,
+    payoutMethod: a.payoutMethod,
+    payoutDetail: a.payoutDetail,
+    w9OnFile: a.w9OnFile === 1,
+    agreementSigned: a.agreementSigned === 1,
+    verifiedGoodStanding: a.verifiedGoodStanding === 1,
+    roundsThisYear: roundsById.get(a.id) ?? 0,
+    status: fundraiserOrgStatus(a, Date.now()),
+    slug: a.slug,
+    dashboardToken: opts.includeDashboardToken ? a.dashboardToken : null,
+    activatedAt:
+      a.activatedAt != null ? new Date(a.activatedAt).toISOString() : null,
+    expiresAt:
+      a.expiresAt != null ? new Date(a.expiresAt).toISOString() : null,
+    createdAt: a.createdAt.toISOString(),
+    emails: (emailsByOrg.get(a.id) ?? []).map((e) => ({
+      kind: e.kind,
+      status: e.status,
+      recipient: e.recipient,
+      error: e.error,
+      createdAt: e.createdAt.toISOString(),
+      sentAt: e.sentAt ? e.sentAt.toISOString() : null,
+    })),
+  }));
+}
+
+// The payout-statement payload for one approved application — the
+// written accounting that goes with each payout. Shared by the
+// owner action and the staff action so both print the identical
+// document; every money figure comes from getFundraiserTotals, the
+// same helper the org's dashboard uses.
+async function buildFundraiserPayoutStatement(
+  db: Db,
+  app: FundraiserApplicationRow,
+) {
+  const totals = await getFundraiserTotals(db, app.id);
+  // Memo breakdowns off the same purchase rows: how many of the
+  // sales were Just Give contributions, and how many pack sales
+  // were gift purchases (gift sales are already counted inside the
+  // pack lines — never added twice).
+  const purchases = await db
+    .select()
+    .from(schema.fundraiserPurchases)
+    .where(eq(schema.fundraiserPurchases.orgId, app.id));
+  let giveCount = 0;
+  let giftCount = 0;
+  let giftGrossCents = 0;
+  for (const p of purchases) {
+    if (p.kind === "give") giveCount += 1;
+    if (p.kind === "pack" && p.giftToken) {
+      giftCount += 1;
+      giftGrossCents += p.amountCents;
+    }
+  }
+  return {
+    orgName: app.orgName,
+    ein: app.ein,
+    contactName: app.contactName,
+    email: app.email,
+    payoutMethod: app.payoutMethod,
+    payoutDetail: app.payoutDetail,
+    w9OnFile: app.w9OnFile === 1,
+    status: fundraiserOrgStatus(app, Date.now()),
+    activatedAt:
+      app.activatedAt != null ? new Date(app.activatedAt).toISOString() : null,
+    expiresAt:
+      app.expiresAt != null ? new Date(app.expiresAt).toISOString() : null,
+    byPack: totals.byPack,
+    giveCount,
+    giveCents: totals.giveCents,
+    giftCount,
+    giftGrossCents,
+    purchaseCount: totals.purchaseCount,
+    grossCents: totals.grossCents,
+    earningsCents: totals.earningsCents,
+  };
+}
+
 // The closing email: when an approved org's 10 days are up, it gets
 // exactly one "fundraiser has ended" summary. Triggered lazily from
 // the org page / dashboard loads and by the periodic sweep in
@@ -1718,6 +1892,71 @@ const shopShape = z.object({
 const notifySignupResponse = z.object({ email: z.string() });
 
 const stateResponse = z.object({ player: playerShape, shop: shopShape });
+
+// Shared response shapes for the fundraiser admin surfaces (owner
+// panel + the limited staff panel, Dec 29, 2026). The staff actions
+// below use these exact shapes; the owner actions keep their inline
+// copies, which are identical field for field.
+const fundraiserApplicationShape = z.object({
+  id: z.number(),
+  orgName: z.string(),
+  orgType: z.string(),
+  ein: z.string().nullable(),
+  contactName: z.string(),
+  email: z.string(),
+  phone: z.string().nullable(),
+  payoutMethod: z.string(),
+  payoutDetail: z.string().nullable(),
+  w9OnFile: z.boolean(),
+  agreementSigned: z.boolean(),
+  verifiedGoodStanding: z.boolean(),
+  roundsThisYear: z.number(),
+  status: z.string(),
+  slug: z.string().nullable(),
+  dashboardToken: z.string().nullable(),
+  activatedAt: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  createdAt: z.string(),
+  emails: z.array(
+    z.object({
+      kind: z.string(),
+      status: z.string(),
+      recipient: z.string(),
+      error: z.string().nullable(),
+      createdAt: z.string(),
+      sentAt: z.string().nullable(),
+    }),
+  ),
+});
+
+const fundraiserStatementShape = z.object({
+  orgName: z.string(),
+  ein: z.string().nullable(),
+  contactName: z.string(),
+  email: z.string(),
+  payoutMethod: z.string(),
+  payoutDetail: z.string().nullable(),
+  w9OnFile: z.boolean(),
+  status: z.string(),
+  activatedAt: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  byPack: z.array(
+    z.object({
+      packKey: z.string(),
+      coins: z.number(),
+      priceCents: z.number(),
+      count: z.number(),
+      grossCents: z.number(),
+    }),
+  ),
+  giveCount: z.number(),
+  giveCents: z.number(),
+  giftCount: z.number(),
+  giftGrossCents: z.number(),
+  purchaseCount: z.number(),
+  grossCents: z.number(),
+  earningsCents: z.number(),
+});
 
 // ---- Actions ---------------------------------------------------------------
 
@@ -5515,67 +5754,12 @@ export const Actions = {
       if (!(await fundraiserAdminOk(db, args.adminCode))) {
         return { ok: false, emailConfigured: configured, applications: [] };
       }
-      const rows = await db
-        .select()
-        .from(schema.fundraiserApplications)
-        .orderBy(desc(schema.fundraiserApplications.id));
-      const sorted = [...rows].sort((a, b) => {
-        const rank = (s: string) => (s === "pending" ? 0 : s === "approved" ? 1 : 2);
-        return rank(a.status) - rank(b.status) || b.id - a.id;
-      });
-      const emailsByOrg = new Map<number, Awaited<ReturnType<typeof listFundraiserEmails>>>();
-      for (const a of sorted) {
-        emailsByOrg.set(a.id, await listFundraiserEmails(db, a.id));
-      }
-      // Rounds this calendar year per organization (EIN-keyed,
-      // email fallback) — shown on each card so Vonya can see the
-      // 2-per-year limit at a glance.
-      const approvedRows = rows.filter((a) => a.status === "approved");
-      const thisYear = new Date().getFullYear();
-      const roundsById = new Map<number, number>();
-      for (const a of sorted) {
-        roundsById.set(
-          a.id,
-          fundraiserRoundsInYear(
-            fundraiserRoundsForOrg(approvedRows, a.ein, a.email),
-            thisYear,
-          ),
-        );
-      }
       return {
         ok: true,
         emailConfigured: configured,
-        applications: sorted.map((a) => ({
-          id: a.id,
-          orgName: a.orgName,
-          orgType: a.orgType,
-          ein: a.ein,
-          contactName: a.contactName,
-          email: a.email,
-          phone: a.phone,
-          payoutMethod: a.payoutMethod,
-          payoutDetail: a.payoutDetail,
-          w9OnFile: a.w9OnFile === 1,
-          agreementSigned: a.agreementSigned === 1,
-          verifiedGoodStanding: a.verifiedGoodStanding === 1,
-          roundsThisYear: roundsById.get(a.id) ?? 0,
-          status: fundraiserOrgStatus(a, Date.now()),
-          slug: a.slug,
-          dashboardToken: a.dashboardToken,
-          activatedAt:
-            a.activatedAt != null ? new Date(a.activatedAt).toISOString() : null,
-          expiresAt:
-            a.expiresAt != null ? new Date(a.expiresAt).toISOString() : null,
-          createdAt: a.createdAt.toISOString(),
-          emails: (emailsByOrg.get(a.id) ?? []).map((e) => ({
-            kind: e.kind,
-            status: e.status,
-            recipient: e.recipient,
-            error: e.error,
-            createdAt: e.createdAt.toISOString(),
-            sentAt: e.sentAt ? e.sentAt.toISOString() : null,
-          })),
-        })),
+        applications: await buildFundraiserApplicationList(db, {
+          includeDashboardToken: true,
+        }),
       };
     },
   }),
@@ -5909,50 +6093,313 @@ export const Actions = {
       }
       // The money figures come from the one totals helper the
       // dashboard also uses — no second set of math to drift.
-      const totals = await getFundraiserTotals(db, app.id);
-      // Memo breakdowns off the same purchase rows: how many of
-      // the sales were Just Give contributions, and how many pack
-      // sales were gift purchases (gift sales are already counted
-      // inside the pack lines above — never added twice).
-      const purchases = await db
+      return {
+        ok: true,
+        error: null,
+        statement: await buildFundraiserPayoutStatement(db, app),
+      };
+    },
+  }),
+
+  createFundraiserStaffAccess: defineAction({
+    description:
+      "Owner-only: gives one helper a LIMITED staff role for fundraiser support (Vonya, Dec 29, 2026 — the first is for her intern Sofia). Vonya enters the staff email in the fundraiser admin panel; the action creates that person's personal staff access link (?staff=<token>, high-entropy, one per person, revocable) and emails the link to the address with the existing mailer, with a short explanation of what staff access is. Re-creating for an email that already has a live link returns that same link (and re-sends the invite) instead of minting a second one. The response carries the link so Vonya can also copy and send it herself. Requires the admin code.",
+    request: z.object({
+      adminCode: z.string().min(1).max(64),
+      email: z.string().trim().min(5).max(120),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      link: z.string().nullable(),
+      alreadyExisted: z.boolean(),
+      emailConfigured: z.boolean(),
+      emailSent: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const configured = emailConfigured();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, error: "That admin code didn't match.", link: null, alreadyExisted: false, emailConfigured: configured, emailSent: false };
+      }
+      const email = args.email.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return { ok: false, error: "That email doesn't look complete — please check it and try again.", link: null, alreadyExisted: false, emailConfigured: configured, emailSent: false };
+      }
+      const rows = await db.select().from(schema.staffAccess);
+      const existing = rows.find(
+        (r) => r.email.toLowerCase() === email && r.revokedAt == null,
+      );
+      let token: string;
+      let alreadyExisted = false;
+      if (existing) {
+        token = existing.token;
+        alreadyExisted = true;
+      } else {
+        token = newFundraiserToken("staff_");
+        await db.insert(schema.staffAccess).values({
+          email,
+          token,
+          role: "fundraiser_support",
+        });
+      }
+      const outcome = await sendFundraiserStaffInviteEmail(email, token);
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        error: null,
+        link: staffInviteUrl(token),
+        alreadyExisted,
+        emailConfigured: outcome.configured,
+        emailSent: outcome.sent,
+      };
+    },
+  }),
+
+  listFundraiserStaffAccess: defineAction({
+    description:
+      "Owner-only: lists every staff access Vonya has created for fundraiser support — email, role, when created, when last used, whether revoked — with each live link so she can copy and re-send it herself. Requires the admin code.",
+    request: z.object({ adminCode: z.string().min(1).max(64) }),
+    response: z.object({
+      ok: z.boolean(),
+      staff: z.array(
+        z.object({
+          id: z.number(),
+          email: z.string(),
+          role: z.string(),
+          link: z.string().nullable(),
+          createdAt: z.string(),
+          lastUsedAt: z.string().nullable(),
+          revokedAt: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, staff: [] };
+      }
+      const rows = await db
         .select()
-        .from(schema.fundraiserPurchases)
-        .where(eq(schema.fundraiserPurchases.orgId, app.id));
-      let giveCount = 0;
-      let giftCount = 0;
-      let giftGrossCents = 0;
-      for (const p of purchases) {
-        if (p.kind === "give") giveCount += 1;
-        if (p.kind === "pack" && p.giftToken) {
-          giftCount += 1;
-          giftGrossCents += p.amountCents;
-        }
+        .from(schema.staffAccess)
+        .orderBy(desc(schema.staffAccess.id));
+      return {
+        ok: true,
+        staff: rows.map((r) => ({
+          id: r.id,
+          email: r.email,
+          role: r.role,
+          link: r.revokedAt == null ? staffInviteUrl(r.token) : null,
+          createdAt: r.createdAt.toISOString(),
+          lastUsedAt: r.lastUsedAt ? r.lastUsedAt.toISOString() : null,
+          revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
+        })),
+      };
+    },
+  }),
+
+  revokeFundraiserStaffAccess: defineAction({
+    description:
+      "Owner-only: revokes one staff access link. Revocation is immediate — the token stops resolving, so the person's staff panel closes with 'This staff link is no longer active.' Requires the admin code.",
+    request: z.object({
+      adminCode: z.string().min(1).max(64),
+      staffId: z.number().int().positive(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, error: "That admin code didn't match." };
+      }
+      const rows = await db
+        .select()
+        .from(schema.staffAccess)
+        .where(eq(schema.staffAccess.id, args.staffId))
+        .limit(1);
+      if (!rows[0]) {
+        return { ok: false, error: "That staff access wasn't found." };
+      }
+      if (rows[0].revokedAt == null) {
+        await db
+          .update(schema.staffAccess)
+          .set({ revokedAt: new Date() })
+          .where(eq(schema.staffAccess.id, args.staffId));
+      }
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
+    },
+  }),
+
+  getFundraiserStaffPanel: defineAction({
+    description:
+      "Staff-only (personal staff link token): the LIMITED fundraiser support panel. Returns the applications list and approved organizations (read) — the same cards Vonya's admin panel shows, except the organizations' private dashboard tokens, which staff never receive. There is deliberately no staff approve/decline action: a pending application whose two approval gates are both checked is simply ready for Vonya. An unknown or revoked token returns ok:false with the plain 'no longer active' message.",
+    request: z.object({ staffToken: z.string().min(1).max(80) }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      staffEmail: z.string().nullable(),
+      applications: z.array(fundraiserApplicationShape),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const staff = await requireStaff(db, args.staffToken);
+      if (!staff) {
+        return { ok: false, error: STAFF_LINK_DEAD, staffEmail: null, applications: [] };
       }
       return {
         ok: true,
         error: null,
-        statement: {
-          orgName: app.orgName,
-          ein: app.ein,
-          contactName: app.contactName,
-          email: app.email,
-          payoutMethod: app.payoutMethod,
-          payoutDetail: app.payoutDetail,
-          w9OnFile: app.w9OnFile === 1,
-          status: fundraiserOrgStatus(app, Date.now()),
-          activatedAt:
-            app.activatedAt != null ? new Date(app.activatedAt).toISOString() : null,
-          expiresAt:
-            app.expiresAt != null ? new Date(app.expiresAt).toISOString() : null,
-          byPack: totals.byPack,
-          giveCount,
-          giveCents: totals.giveCents,
-          giftCount,
-          giftGrossCents,
-          purchaseCount: totals.purchaseCount,
-          grossCents: totals.grossCents,
-          earningsCents: totals.earningsCents,
-        },
+        staffEmail: staff.email,
+        applications: await buildFundraiserApplicationList(db, {
+          includeDashboardToken: false,
+        }),
+      };
+    },
+  }),
+
+  staffSetFundraiserW9OnFile: defineAction({
+    description:
+      "Staff-only (personal staff link token): records whether an approved organization's completed Form W-9 is on file — one of the three paperwork checkboxes staff may flip while helping run Coins for a Cause. Staff cannot approve or decline; this only tracks the paperwork. An unknown or revoked token is refused.",
+    request: z.object({
+      staffToken: z.string().min(1).max(80),
+      applicationId: z.number().int().positive(),
+      w9OnFile: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      w9OnFile: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const staff = await requireStaff(db, args.staffToken);
+      if (!staff) return { ok: false, w9OnFile: false, error: STAFF_LINK_DEAD };
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      if (!rows[0]) {
+        return { ok: false, w9OnFile: false, error: "That application wasn't found." };
+      }
+      await db
+        .update(schema.fundraiserApplications)
+        .set({ w9OnFile: args.w9OnFile ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.fundraiserApplications.id, args.applicationId));
+      ctx.invalidateQueries();
+      return { ok: true, w9OnFile: args.w9OnFile, error: null };
+    },
+  }),
+
+  staffSetFundraiserAgreementSigned: defineAction({
+    description:
+      "Staff-only (personal staff link token): records whether the signed Coins for a Cause agreement is back from the organization — one of the three paperwork checkboxes staff may flip. Flipping it does NOT approve anything: approval itself (and its guardrails) stays with Vonya's admin code. An unknown or revoked token is refused.",
+    request: z.object({
+      staffToken: z.string().min(1).max(80),
+      applicationId: z.number().int().positive(),
+      agreementSigned: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      agreementSigned: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const staff = await requireStaff(db, args.staffToken);
+      if (!staff) return { ok: false, agreementSigned: false, error: STAFF_LINK_DEAD };
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      if (!rows[0]) {
+        return { ok: false, agreementSigned: false, error: "That application wasn't found." };
+      }
+      await db
+        .update(schema.fundraiserApplications)
+        .set({ agreementSigned: args.agreementSigned ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.fundraiserApplications.id, args.applicationId));
+      ctx.invalidateQueries();
+      return { ok: true, agreementSigned: args.agreementSigned, error: null };
+    },
+  }),
+
+  staffSetFundraiserVerifiedGoodStanding: defineAction({
+    description:
+      "Staff-only (personal staff link token): records whether the organization has been verified as a charity in good standing (IRS Tax Exempt Organization Search + the California Attorney General's charity registry) — one of the three paperwork checkboxes staff may flip. Approval itself stays with Vonya. An unknown or revoked token is refused.",
+    request: z.object({
+      staffToken: z.string().min(1).max(80),
+      applicationId: z.number().int().positive(),
+      verifiedGoodStanding: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      verifiedGoodStanding: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const staff = await requireStaff(db, args.staffToken);
+      if (!staff) {
+        return { ok: false, verifiedGoodStanding: false, error: STAFF_LINK_DEAD };
+      }
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      if (!rows[0]) {
+        return { ok: false, verifiedGoodStanding: false, error: "That application wasn't found." };
+      }
+      await db
+        .update(schema.fundraiserApplications)
+        .set({ verifiedGoodStanding: args.verifiedGoodStanding ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.fundraiserApplications.id, args.applicationId));
+      ctx.invalidateQueries();
+      return { ok: true, verifiedGoodStanding: args.verifiedGoodStanding, error: null };
+    },
+  }),
+
+  staffGetFundraiserPayoutStatement: defineAction({
+    description:
+      "Staff-only (personal staff link token): the same printable payout statement Vonya's admin panel produces — the written accounting that goes with each payout (California Government Code § 12599.2(b)(3)) — built by the one shared statement builder, from the same totals helper as the org dashboard, so staff printouts can never disagree with Vonya's. Approved organizations only. An unknown or revoked token is refused.",
+    request: z.object({
+      staffToken: z.string().min(1).max(80),
+      applicationId: z.number().int().positive(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      statement: fundraiserStatementShape.nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const staff = await requireStaff(db, args.staffToken);
+      if (!staff) return { ok: false, error: STAFF_LINK_DEAD, statement: null };
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      const app = rows[0];
+      if (!app) {
+        return { ok: false, error: "That application wasn't found.", statement: null };
+      }
+      if (app.status !== "approved") {
+        return {
+          ok: false,
+          error: "Payout statements are for approved fundraisers — this application hasn't been approved.",
+          statement: null,
+        };
+      }
+      return {
+        ok: true,
+        error: null,
+        statement: await buildFundraiserPayoutStatement(db, app),
       };
     },
   }),

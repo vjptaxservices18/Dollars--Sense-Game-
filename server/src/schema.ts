@@ -687,6 +687,30 @@ export const fundraiserEmails = sqliteTable("fundraiser_emails", {
   sentAt: integer("sent_at", { mode: "timestamp_ms" }),
 });
 
+// Staff access (Vonya, Dec 29, 2026): a LIMITED role for fundraiser
+// support, separate from Vonya's full owner access. She creates one
+// row per helper (her intern Sofia is the first) from the fundraiser
+// admin panel; the row's high-entropy token is that person's
+// personal staff link (?staff=<token>). A staff link opens ONLY the
+// fundraiser support panel: read the applications list, flip the
+// three paperwork checkboxes (W-9 on file, agreement signed,
+// verified in good standing), and open/print payout statements.
+// Staff can NOT approve or decline (that stays with Vonya), and the
+// token unlocks nothing else — no Owner settings, no Stripe links,
+// no admin code. Revoking sets revoked_at and kills the link
+// immediately; last_used_at records when the link was last used.
+export const staffAccess = sqliteTable("staff_access", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  email: text("email").notNull(),
+  token: text("token").notNull().unique(),
+  role: text("role").notNull().default("fundraiser_support"), // only role today
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+});
+
 // Owner-editable settings (Stripe payment links, pack prices). One row per
 // key; seeded with starter defaults on first read.
 export const settings = sqliteTable("settings", {
