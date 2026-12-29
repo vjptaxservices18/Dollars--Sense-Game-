@@ -2810,7 +2810,7 @@ function FriendsSection({
 // ---------------------------------------------------------------------------
 
 const FUND_DISCLAIMER =
-  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Sole proprietors are not eligible, and organizations with annual revenue over $1,000,000 are not eligible. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
+  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Sole proprietors are not eligible, and organizations with annual revenue over $1,000,000 are not eligible. Each fundraiser runs a full 10 days. Extensions aren't offered — when the 10 days end, the fundraiser closes. An organization may run up to 2 fundraisers per calendar year, at least 3 months apart. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
 
 const fundMoney = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -2949,6 +2949,14 @@ function FundFaq() {
           </>,
         ],
         ["How long does it run?", <>10 days from approval.</>],
+        [
+          "Can we run another fundraiser later?",
+          <>
+            Yes — organizations may run up to 2 fundraisers per calendar
+            year, at least 3 months apart, so your supporters stay fresh
+            and every round gets real attention.
+          </>,
+        ],
         [
           "When do we get paid?",
           <>
@@ -3160,7 +3168,7 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
         How your fundraiser ends &amp; how you get paid
       </p>
       <ul className="mt-1 list-disc flex-col gap-1 pl-5 text-sm text-[var(--dim)]">
-        <li>Your special link is active for <strong className="text-[var(--text)]">10 days</strong>. When it expires, your fundraiser is over.</li>
+        <li>Your special link is active for <strong className="text-[var(--text)]">10 days</strong>. Extensions aren&rsquo;t offered — when the 10 days end, the fundraiser closes.</li>
         <li>Your funds are paid out <strong className="text-[var(--text)]">within 5–7 business days</strong> after your fundraiser has ended <strong className="text-[var(--text)]">and your W-9 is on file</strong>, the way you chose on your application: transfer to the bank account on file, a check by mail, or Zelle.</li>
         <li><strong className="text-[var(--text)]">Business accounts only</strong> — no personal accounts accepted. The name on the account must match your organization.</li>
         <li><strong className="text-[var(--text)]">Real money means one tax form:</strong> this fundraiser pays out real money, so if your organization is approved, a completed <strong className="text-[var(--text)]">Form W-9</strong> is required — your payout is released only once your W-9 is on file with us. If your W-9 arrives after your fundraiser ends, the 5–7 business days count from when we receive it. (Your approval email includes the link to the official IRS form.)</li>
@@ -3173,6 +3181,9 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
       <p className="font-display mt-4 text-base font-bold">Apply for a fundraiser</p>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Once submitted, please allow <strong className="text-[var(--text)]">2–5 business days</strong> for approval.
+        Organizations may run up to <strong className="text-[var(--text)]">2 fundraisers per calendar year</strong>,
+        at least <strong className="text-[var(--text)]">3 months apart</strong> — each one runs a full 10 days,
+        with no extensions.
       </p>
       <FundLegitLine className="mt-2" />
       {sent ? (
@@ -4158,6 +4169,9 @@ function FundraiserAdmin() {
                   {a.contactName} · {a.email}
                   {a.phone ? ` · ${a.phone}` : ""}
                   {a.ein ? ` · EIN ${a.ein}` : ""}
+                </p>
+                <p className="text-sm text-[var(--dim)]">
+                  Rounds this year: {a.roundsThisYear} of 2
                 </p>
                 <p className="text-sm text-[var(--dim)]">
                   Payout: {a.payoutMethod}

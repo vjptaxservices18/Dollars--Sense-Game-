@@ -750,6 +750,134 @@ function fundraiserDaysLeft(org: FundraiserApplicationRow, nowMs: number): numbe
   return Math.max(0, Math.ceil((org.expiresAt - nowMs) / (24 * 60 * 60 * 1000)));
 }
 
+// ---- Fundraiser round limits (Vonya, Dec 29, 2026) -------------------------
+// Each fundraiser runs a full 10 days with NO extensions — when the
+// 10 days end, the fundraiser closes. An organization may run at
+// most 2 fundraisers per calendar year, at least 3 months apart, so
+// its supporters stay fresh and every round gets real attention. A
+// "round" is an APPROVED application (one that got a slug and a
+// window); pending and declined applications never count. Rounds
+// are matched to an organization by its EIN (required on every
+// application since Dec 29, 2026); a row with no EIN stored falls
+// back to the contact email.
+const FUND_MAX_ROUNDS_PER_YEAR = 2;
+const FUND_GAP_MONTHS = 3;
+
+function fundraiserEinDigits(ein: string | null | undefined): string {
+  return (ein ?? "").replace(/\D/g, "");
+}
+
+// The approved rounds in `approved` that belong to the same
+// organization as the given EIN/email.
+function fundraiserRoundsForOrg(
+  approved: FundraiserApplicationRow[],
+  ein: string | null | undefined,
+  email: string | null | undefined,
+): FundraiserApplicationRow[] {
+  const key = fundraiserEinDigits(ein);
+  const emailKey = (email ?? "").trim().toLowerCase();
+  return approved.filter((r) => {
+    const rk = fundraiserEinDigits(r.ein);
+    if (key && rk) return rk === key;
+    // At least one side has no EIN to match on — fall back to the
+    // contact email.
+    return emailKey !== "" && r.email.trim().toLowerCase() === emailKey;
+  });
+}
+
+async function getApprovedFundraiserRounds(
+  db: Db,
+): Promise<FundraiserApplicationRow[]> {
+  return db
+    .select()
+    .from(schema.fundraiserApplications)
+    .where(eq(schema.fundraiserApplications.status, "approved"));
+}
+
+// How many of these rounds started in the given calendar year.
+function fundraiserRoundsInYear(
+  rounds: FundraiserApplicationRow[],
+  year: number,
+): number {
+  return rounds.filter((r) => {
+    const start = r.activatedAt ?? r.createdAt.getTime();
+    return new Date(start).getFullYear() === year;
+  }).length;
+}
+
+// The earliest a new round may start after a round that ended at
+// `endMs`: the end plus the 3-month gap, in calendar months.
+function fundraiserEarliestRestart(endMs: number): Date {
+  const d = new Date(endMs);
+  d.setMonth(d.getMonth() + FUND_GAP_MONTHS);
+  return d;
+}
+
+function formatFundDate(d: Date): string {
+  return d.toLocaleDateString("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+type FundraiserRoundLimit =
+  | { ok: true; roundsThisYear: number }
+  | {
+      ok: false;
+      reason: "cap" | "gap";
+      roundsThisYear: number;
+      lastEnd: Date | null;
+      earliestStart: Date | null;
+    };
+
+// Checks the 2-per-year cap and the 3-month gap for an organization
+// that wants to START a new round now. `excludeId` leaves one
+// application out of the count (the one being approved — it is
+// still pending, so normally not counted anyway).
+async function checkFundraiserRoundLimits(
+  db: Db,
+  ein: string | null | undefined,
+  email: string | null | undefined,
+  excludeId?: number,
+): Promise<FundraiserRoundLimit> {
+  const now = Date.now();
+  const year = new Date(now).getFullYear();
+  const approved = await getApprovedFundraiserRounds(db);
+  let rounds = fundraiserRoundsForOrg(approved, ein, email);
+  if (excludeId != null) rounds = rounds.filter((r) => r.id !== excludeId);
+  const roundsThisYear = fundraiserRoundsInYear(rounds, year);
+  if (roundsThisYear >= FUND_MAX_ROUNDS_PER_YEAR) {
+    return {
+      ok: false,
+      reason: "cap",
+      roundsThisYear,
+      lastEnd: null,
+      earliestStart: null,
+    };
+  }
+  let lastEndMs = 0;
+  for (const r of rounds) {
+    const end =
+      r.expiresAt ??
+      (r.activatedAt != null ? r.activatedAt + FUND_WINDOW_MS : 0);
+    if (end > lastEndMs) lastEndMs = end;
+  }
+  if (lastEndMs > 0) {
+    const earliest = fundraiserEarliestRestart(lastEndMs);
+    if (now < earliest.getTime()) {
+      return {
+        ok: false,
+        reason: "gap",
+        roundsThisYear,
+        lastEnd: new Date(lastEndMs),
+        earliestStart: earliest,
+      };
+    }
+  }
+  return { ok: true, roundsThisYear };
+}
+
 // Records (or refreshes) this player's visit to an org's link —
 // the "players joined" count is the number of these rows.
 async function recordFundraiserVisit(db: Db, orgId: number, playerKey: string) {
@@ -5114,7 +5242,7 @@ export const Actions = {
 
   submitFundraiserApplication: defineAction({
     description:
-      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals — and the organization must have been in service for at least 3 years (Vonya, Dec 29, 2026): the applicant confirms that with a required checkbox, and a submission without the confirmation is refused. The organization's EIN is required (Vonya, Dec 29, 2026) — needed for approval and payout — and sole proprietorships and organizations with annual revenue over $1,000,000 are not eligible: the applicant confirms both exclusions with a second required checkbox, enforced and stored the same way. The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
+      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals — and the organization must have been in service for at least 3 years (Vonya, Dec 29, 2026): the applicant confirms that with a required checkbox, and a submission without the confirmation is refused. The organization's EIN is required (Vonya, Dec 29, 2026) — needed for approval and payout — and sole proprietorships and organizations with annual revenue over $1,000,000 are not eligible: the applicant confirms both exclusions with a second required checkbox, enforced and stored the same way. Round limits (Vonya, Dec 29, 2026): each fundraiser runs a full 10 days with no extensions, and an organization may run at most 2 fundraisers per calendar year, at least 3 months apart — a submission that would break either rule is refused with the reason (and, for the gap, the earliest date a new round can start). The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
     request: z.object({
       playerKey: z.string().min(8).max(64),
       orgName: z.string().trim().min(2).max(120),
@@ -5173,14 +5301,24 @@ export const Actions = {
           error: "That email doesn't look complete — please check it and try again.",
         };
       }
-      // One live application per organization email at a time: a
-      // pending or approved application with the same email means
-      // this organization is already in the system.
+      // One live application per organization email at a time.
+      // "Live" = a pending application (already being reviewed) or
+      // an approved one whose 10 days haven't ended yet. An
+      // approved round that has ENDED no longer blocks a new
+      // application — the round limits below (2 per calendar year,
+      // at least 3 months apart) decide whether the organization
+      // may start another one.
       const existing = await db
         .select()
         .from(schema.fundraiserApplications)
         .where(eq(schema.fundraiserApplications.email, args.email));
-      const live = existing.find((a) => a.status !== "declined");
+      const nowMs = Date.now();
+      const live = existing.find(
+        (a) =>
+          a.status === "pending" ||
+          (a.status === "approved" &&
+            fundraiserOrgStatus(a, nowMs) === "active"),
+      );
       if (live) {
         return {
           ok: false,
@@ -5188,6 +5326,24 @@ export const Actions = {
             live.status === "approved"
               ? "This organization already has a fundraiser with us — check your email for your link, or call VJP Tax & Financial Services at 562-249-8046."
               : "This organization already has an application in — we're reviewing it. Please give us a little time, or call VJP Tax & Financial Services at 562-249-8046.",
+        };
+      }
+      // Round limits (Vonya, Dec 29, 2026): at most 2 fundraisers
+      // per calendar year, at least 3 months apart, keyed on the
+      // organization's EIN (contact email as the fallback).
+      const limit = await checkFundraiserRoundLimits(db, args.ein, args.email);
+      if (!limit.ok && limit.reason === "cap") {
+        return {
+          ok: false,
+          error:
+            "Your organization has already run its 2 fundraisers for this year — organizations may run up to 2 fundraisers per calendar year. We'd love to welcome you back next year! Questions? Call VJP Tax & Financial Services at 562-249-8046.",
+        };
+      }
+      if (!limit.ok && limit.reason === "gap" && limit.earliestStart) {
+        const when = formatFundDate(limit.earliestStart);
+        return {
+          ok: false,
+          error: `It hasn't been 3 months since your organization's last fundraiser — rounds must be at least 3 months apart, so the earliest a new round can start is ${when}. Please apply again on or after ${when} — we'd love to have you back then! Questions? Call VJP Tax & Financial Services at 562-249-8046.`,
         };
       }
       await db.insert(schema.fundraiserApplications).values({
@@ -5212,7 +5368,7 @@ export const Actions = {
 
   getFundraiserAdmin: defineAction({
     description:
-      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted), whether each approved org's Form W-9 is on file (the payout-readiness flag), and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
+      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted), whether each approved org's Form W-9 is on file (the payout-readiness flag), how many fundraisers that organization (by EIN, email fallback) has already run this calendar year — the round limit is 2 per year, at least 3 months apart — and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
     request: z.object({ adminCode: z.string().min(1).max(64) }),
     response: z.object({
       ok: z.boolean(),
@@ -5229,6 +5385,7 @@ export const Actions = {
           payoutMethod: z.string(),
           payoutDetail: z.string().nullable(),
           w9OnFile: z.boolean(),
+          roundsThisYear: z.number(),
           status: z.string(),
           slug: z.string().nullable(),
           dashboardToken: z.string().nullable(),
@@ -5266,6 +5423,21 @@ export const Actions = {
       for (const a of sorted) {
         emailsByOrg.set(a.id, await listFundraiserEmails(db, a.id));
       }
+      // Rounds this calendar year per organization (EIN-keyed,
+      // email fallback) — shown on each card so Vonya can see the
+      // 2-per-year limit at a glance.
+      const approvedRows = rows.filter((a) => a.status === "approved");
+      const thisYear = new Date().getFullYear();
+      const roundsById = new Map<number, number>();
+      for (const a of sorted) {
+        roundsById.set(
+          a.id,
+          fundraiserRoundsInYear(
+            fundraiserRoundsForOrg(approvedRows, a.ein, a.email),
+            thisYear,
+          ),
+        );
+      }
       return {
         ok: true,
         emailConfigured: configured,
@@ -5280,6 +5452,7 @@ export const Actions = {
           payoutMethod: a.payoutMethod,
           payoutDetail: a.payoutDetail,
           w9OnFile: a.w9OnFile === 1,
+          roundsThisYear: roundsById.get(a.id) ?? 0,
           status: fundraiserOrgStatus(a, Date.now()),
           slug: a.slug,
           dashboardToken: a.dashboardToken,
@@ -5303,7 +5476,7 @@ export const Actions = {
 
   reviewFundraiserApplication: defineAction({
     description:
-      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. When email is configured (EMAIL_API_KEY + EMAIL_FROM), approval also emails the organization its welcome message with both links, and the send is logged. Requires the admin code.",
+      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. Approval re-checks the round limits (Vonya, Dec 29, 2026 — at most 2 fundraisers per calendar year, at least 3 months apart) and refuses, with the reason, rather than minting a round that would break them. When email is configured (EMAIL_API_KEY + EMAIL_FROM), approval also emails the organization its welcome message with both links, and the send is logged. Requires the admin code.",
     request: z.object({
       adminCode: z.string().min(1).max(64),
       applicationId: z.number().int().positive(),
@@ -5346,6 +5519,36 @@ export const Actions = {
           slug: app.slug,
           dashboardToken: app.dashboardToken,
           error: null,
+          emailConfigured: configured,
+          emailSent: false,
+        };
+      }
+      // Round limits are re-checked at approval (Vonya, Dec 29,
+      // 2026): approving mints a round, so it must not push the
+      // organization past 2 rounds this calendar year or inside
+      // the 3-month gap after its last round ended.
+      const limit = await checkFundraiserRoundLimits(
+        db,
+        app.ein,
+        app.email,
+        app.id,
+      );
+      if (!limit.ok && limit.reason === "cap") {
+        return {
+          ok: false,
+          slug: null,
+          dashboardToken: null,
+          error: `This organization has already run its ${FUND_MAX_ROUNDS_PER_YEAR} fundraisers for ${new Date().getFullYear()} — the limit is ${FUND_MAX_ROUNDS_PER_YEAR} per calendar year, so this application can't be approved. You can decline it, and they can apply again next year.`,
+          emailConfigured: configured,
+          emailSent: false,
+        };
+      }
+      if (!limit.ok && limit.reason === "gap" && limit.earliestStart && limit.lastEnd) {
+        return {
+          ok: false,
+          slug: null,
+          dashboardToken: null,
+          error: `This organization's last fundraiser ended ${formatFundDate(limit.lastEnd)} — rounds must be at least ${FUND_GAP_MONTHS} months apart, so a new round can't start until ${formatFundDate(limit.earliestStart)}. Approving now would break the gap rule.`,
           emailConfigured: configured,
           emailSent: false,
         };
