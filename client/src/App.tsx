@@ -4217,6 +4217,22 @@ function FundraiserAdmin() {
     onError: (e) =>
       setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
   });
+  const agreement = useMutation({
+    mutationFn: async (args: { id: number; agreementSigned: boolean }) =>
+      await api.setFundraiserAgreementSigned({
+        adminCode: code,
+        applicationId: args.id,
+        agreementSigned: args.agreementSigned,
+      }),
+    onSuccess: (res) => {
+      if (!res.ok) {
+        setNote(res.error ?? "That didn't go through.");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["fundraiser-admin", code] });
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
   const copyText = (text: string, id: string) => {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(
@@ -4240,6 +4256,10 @@ function FundraiserAdmin() {
         the payout only goes out once it&rsquo;s in. This view is protected by the admin code in the settings above
         (the “Fundraiser admin code” field) — set one there first if you
         haven&rsquo;t.
+      </p>
+      <p className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3 py-2 text-sm font-semibold" role="note">
+        📝 Before approving: email the organization the agreement + W-9 link.
+        Approve only after the signed agreement (two officers) is back.
       </p>
       {admin.data?.ok && !admin.data.emailConfigured && (
         <p className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3 py-2 text-sm font-semibold" role="status">
@@ -4316,24 +4336,41 @@ function FundraiserAdmin() {
                   {a.payoutDetail ? ` — ${a.payoutDetail}` : ""}
                 </p>
                 {a.status === "pending" && (
-                  <div className="mt-2 flex gap-2">
-                    <button
-                      type="button"
-                      disabled={review.isPending}
-                      onClick={() => review.mutate({ id: a.id, decision: "approve" })}
-                      className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-black text-[var(--accent-ink)] disabled:opacity-50"
-                    >
-                      Approve — start 10 days
-                    </button>
-                    <button
-                      type="button"
-                      disabled={review.isPending}
-                      onClick={() => review.mutate({ id: a.id, decision: "decline" })}
-                      className="rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--dim)] disabled:opacity-50"
-                    >
-                      Decline
-                    </button>
-                  </div>
+                  <>
+                    <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                      <input
+                        type="checkbox"
+                        checked={a.agreementSigned}
+                        disabled={agreement.isPending}
+                        onChange={(e) => agreement.mutate({ id: a.id, agreementSigned: e.target.checked })}
+                        aria-label={`Agreement signed for ${a.orgName}`}
+                      />
+                      ✍️ Agreement signed
+                      <span className="font-normal text-[var(--dim)]">
+                        {a.agreementSigned
+                          ? "— signed copy is back, ready to approve"
+                          : "— approve unlocks once the signed copy is back"}
+                      </span>
+                    </label>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={review.isPending || !a.agreementSigned}
+                        onClick={() => review.mutate({ id: a.id, decision: "approve" })}
+                        className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-black text-[var(--accent-ink)] disabled:opacity-50"
+                      >
+                        Approve — start 10 days
+                      </button>
+                      <button
+                        type="button"
+                        disabled={review.isPending}
+                        onClick={() => review.mutate({ id: a.id, decision: "decline" })}
+                        className="rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--dim)] disabled:opacity-50"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </>
                 )}
                 {a.slug && (
                   <div className="mt-2 flex flex-col gap-1 text-sm">
@@ -4366,6 +4403,23 @@ function FundraiserAdmin() {
                       </p>
                     )}
                   </div>
+                )}
+                {a.slug && (
+                  <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                    <input
+                      type="checkbox"
+                      checked={a.agreementSigned}
+                      disabled={agreement.isPending}
+                      onChange={(e) => agreement.mutate({ id: a.id, agreementSigned: e.target.checked })}
+                      aria-label={`Agreement signed for ${a.orgName}`}
+                    />
+                    ✍️ Agreement signed
+                    <span className="font-normal text-[var(--dim)]">
+                      {a.agreementSigned
+                        ? "— signed copy is on file"
+                        : "— signed copy not back yet"}
+                    </span>
+                  </label>
                 )}
                 {a.slug && (
                   <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">

@@ -5470,7 +5470,7 @@ export const Actions = {
 
   getFundraiserAdmin: defineAction({
     description:
-      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted), whether each approved org's Form W-9 is on file (the payout-readiness flag), how many fundraisers that organization (by EIN, email fallback) has already run this calendar year — the round limit is 2 per year, at least 3 months apart — and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
+      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted), whether each approved org's Form W-9 is on file (the payout-readiness flag), whether the signed Coins for a Cause agreement is back from the organization (approval refuses until it is — California's commercial co-venturer rule), how many fundraisers that organization (by EIN, email fallback) has already run this calendar year — the round limit is 2 per year, at least 3 months apart — and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
     request: z.object({ adminCode: z.string().min(1).max(64) }),
     response: z.object({
       ok: z.boolean(),
@@ -5487,6 +5487,7 @@ export const Actions = {
           payoutMethod: z.string(),
           payoutDetail: z.string().nullable(),
           w9OnFile: z.boolean(),
+          agreementSigned: z.boolean(),
           roundsThisYear: z.number(),
           status: z.string(),
           slug: z.string().nullable(),
@@ -5554,6 +5555,7 @@ export const Actions = {
           payoutMethod: a.payoutMethod,
           payoutDetail: a.payoutDetail,
           w9OnFile: a.w9OnFile === 1,
+          agreementSigned: a.agreementSigned === 1,
           roundsThisYear: roundsById.get(a.id) ?? 0,
           status: fundraiserOrgStatus(a, Date.now()),
           slug: a.slug,
@@ -5578,7 +5580,7 @@ export const Actions = {
 
   reviewFundraiserApplication: defineAction({
     description:
-      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. Approval re-checks the round limits (Vonya, Dec 29, 2026 — at most 2 fundraisers per calendar year, at least 3 months apart) and refuses, with the reason, rather than minting a round that would break them. When email is configured (EMAIL_API_KEY + EMAIL_FROM), approval also emails the organization its welcome message with both links, and the send is logged. Requires the admin code.",
+      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. Approval first refuses until the signed Coins for a Cause agreement is on file (Vonya, Dec 29, 2026 — California's commercial co-venturer rule requires the written contract, signed by two of the organization's officers, before any public promotion; the W-9 does NOT gate approval, only payout). Approval also re-checks the round limits (Vonya, Dec 29, 2026 — at most 2 fundraisers per calendar year, at least 3 months apart) and refuses, with the reason, rather than minting a round that would break them. When email is configured (EMAIL_API_KEY + EMAIL_FROM), approval also emails the organization its welcome message with both links, and the send is logged. Requires the admin code.",
     request: z.object({
       adminCode: z.string().min(1).max(64),
       applicationId: z.number().int().positive(),
@@ -5621,6 +5623,24 @@ export const Actions = {
           slug: app.slug,
           dashboardToken: app.dashboardToken,
           error: null,
+          emailConfigured: configured,
+          emailSent: false,
+        };
+      }
+      // Agreement guardrail (Vonya, Dec 29, 2026): California's
+      // commercial co-venturer rule requires the written contract —
+      // signed by two officers of the organization — BEFORE any
+      // public promotion, and approval is what makes the org's
+      // page and link public. So approval refuses until the signed
+      // agreement is back and Vonya has checked "Agreement signed"
+      // in the admin panel. (The W-9 does not gate approval — it
+      // only gates the payout.)
+      if (app.agreementSigned !== 1) {
+        return {
+          ok: false,
+          slug: null,
+          dashboardToken: null,
+          error: "Agreement not signed yet — email the Coins for a Cause agreement to the organization and check 'Agreement signed' when the signed copy comes back.",
           emailConfigured: configured,
           emailSent: false,
         };
@@ -5730,6 +5750,42 @@ export const Actions = {
         .where(eq(schema.fundraiserApplications.id, app.id));
       ctx.invalidateQueries();
       return { ok: true, w9OnFile: args.w9OnFile, error: null };
+    },
+  }),
+
+  setFundraiserAgreementSigned: defineAction({
+    description:
+      "Owner-only: records whether the signed Coins for a Cause agreement is back from the organization. California's commercial co-venturer rule requires the written contract, signed by two officers of the organization, before any public promotion — so the approve action refuses until this is on. Vonya flips this in the admin panel when the signed copy arrives. Requires the admin code.",
+    request: z.object({
+      adminCode: z.string().min(1).max(64),
+      applicationId: z.number().int().positive(),
+      agreementSigned: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      agreementSigned: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, agreementSigned: false, error: "That admin code didn't match." };
+      }
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      const app = rows[0];
+      if (!app) {
+        return { ok: false, agreementSigned: false, error: "That application wasn't found." };
+      }
+      await db
+        .update(schema.fundraiserApplications)
+        .set({ agreementSigned: args.agreementSigned ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.fundraiserApplications.id, app.id));
+      ctx.invalidateQueries();
+      return { ok: true, agreementSigned: args.agreementSigned, error: null };
     },
   }),
 

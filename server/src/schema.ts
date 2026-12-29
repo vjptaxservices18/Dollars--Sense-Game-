@@ -547,6 +547,13 @@ export const fundraiserApplications = sqliteTable("fundraiser_applications", {
   // once the W-9 is in — she flips this in the admin panel when the
   // signed form arrives (the welcome email asks the org for it).
   w9OnFile: integer("w9_on_file").notNull().default(0),
+  // 1 once the signed Coins for a Cause agreement is back from the
+  // organization (Vonya, Dec 29, 2026). California's commercial
+  // co-venturer rule requires a written contract signed by two
+  // officers of the charity BEFORE any public promotion, so the
+  // approve action refuses until she checks this in the admin
+  // panel — approval is what makes the org's page/link public.
+  agreementSigned: integer("agreement_signed").notNull().default(0),
   status: text("status").notNull().default("pending"),
   slug: text("slug").unique(),
   dashboardToken: text("dashboard_token").unique(),
