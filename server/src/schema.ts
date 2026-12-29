@@ -511,7 +511,7 @@ export const friendCheers = sqliteTable("friend_cheers", {
 // individuals) apply inside the Vault's Fundraiser section. Vonya
 // approves or declines each application; approval mints the org's
 // special link slug plus a private dashboard token and starts a
-// 10-day window. Purchases and "Just Give" donations made through
+// 10-day window. Purchases and "Just Give" contributions made through
 // the org's link are recorded as fundraiser_purchases, and the org
 // earns 50% of the sale price. Payout (bank transfer / check /
 // Zelle — business accounts only, name matching the organization)
@@ -554,6 +554,13 @@ export const fundraiserApplications = sqliteTable("fundraiser_applications", {
   // approve action refuses until she checks this in the admin
   // panel — approval is what makes the org's page/link public.
   agreementSigned: integer("agreement_signed").notNull().default(0),
+  // 1 once Vonya has verified the organization is a real charity
+  // in good standing (Vonya, Dec 29, 2026): checked in the IRS Tax
+  // Exempt Organization Search (EIN matches, status not revoked)
+  // and the California Attorney General's charity registry (not on
+  // the "may not operate" list). Approval refuses until she checks
+  // this in the admin panel, alongside the signed agreement.
+  verifiedGoodStanding: integer("verified_good_standing").notNull().default(0),
   status: text("status").notNull().default("pending"),
   slug: text("slug").unique(),
   dashboardToken: text("dashboard_token").unique(),
@@ -608,7 +615,7 @@ export const fundraiserCheckouts = sqliteTable("fundraiser_checkouts", {
 });
 
 // One row per completed fundraiser payment (pack purchase or Just
-// Give donation), written by the Stripe webhook. amount_cents is
+// Give contribution), written by the Stripe webhook. amount_cents is
 // what Stripe actually collected; org_earnings_cents is the org's
 // 50% share of the sale price. supporter_name / message are the
 // supporter's optional words, shown on the org's dashboard and its

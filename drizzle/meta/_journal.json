@@ -253,6 +253,13 @@
       "when": 1797649454921,
       "tag": "0036_add_fundraiser_agreement_signed",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1797735854921,
+      "tag": "0037_add_fundraiser_verified_good_standing",
+      "breakpoints": true
     }
   ]
 }

@@ -307,7 +307,7 @@ export async function sendFundraiserWelcomeEmail(
     [
       "How it works:",
       `• Your link is active for 10 days: ${niceDate(org.activatedAt)} through ${niceDate(org.expiresAt)}.`,
-      "• You earn 50% of every coin purchase and “Just Give” donation made through your link.",
+      "• You earn 50% of every coin purchase and “Just Give” contribution made through your link.",
       `• Once your fundraiser has ended and your W-9 is on file (the next step below), your payout goes out within 5–7 business days by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application.`,
       "• One reminder: payout accounts must be business accounts in your organization's name — personal accounts can't be accepted.",
     ].join("\n"),
@@ -342,7 +342,7 @@ export async function sendFundraiserEndedEmail(
       "Your final summary:",
       `• Total raised through your link: ${money(totals.grossCents)}`,
       `• Your organization's share (50%): ${money(totals.earningsCents)}`,
-      `• Purchases and donations: ${totals.purchaseCount}`,
+      `• Purchases and gifts: ${totals.purchaseCount}`,
       `• Players who joined through your link: ${totals.playersJoined}`,
     ].join("\n"),
     org.w9OnFile === 1

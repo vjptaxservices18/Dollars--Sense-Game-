@@ -144,7 +144,7 @@ export const BRAIN_BOOST_BONUS_COINS = 50;
 // Organizations (nonprofits, schools, community organizations —
 // never individuals) apply in the Vault; Vonya approves; the org
 // gets a special link for a 10-day fundraiser and earns 50% of
-// every purchase and "Just Give" donation made through it. Payout
+// every purchase and "Just Give" contribution made through it. Payout
 // 5–7 business days after the fundraiser ends, by the method the
 // org chose (bank transfer / check / Zelle — business accounts
 // only, in the organization's name).
@@ -5470,7 +5470,7 @@ export const Actions = {
 
   getFundraiserAdmin: defineAction({
     description:
-      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted), whether each approved org's Form W-9 is on file (the payout-readiness flag), whether the signed Coins for a Cause agreement is back from the organization (approval refuses until it is — California's commercial co-venturer rule), how many fundraisers that organization (by EIN, email fallback) has already run this calendar year — the round limit is 2 per year, at least 3 months apart — and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
+      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted), whether each approved org's Form W-9 is on file (the payout-readiness flag), whether the signed Coins for a Cause agreement is back from the organization (approval refuses until it is — California's commercial co-venturer rule), whether Vonya has verified the organization is a charity in good standing in the IRS Tax Exempt Organization Search and the California Attorney General's charity registry (approval refuses until this is checked too), how many fundraisers that organization (by EIN, email fallback) has already run this calendar year — the round limit is 2 per year, at least 3 months apart — and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
     request: z.object({ adminCode: z.string().min(1).max(64) }),
     response: z.object({
       ok: z.boolean(),
@@ -5488,6 +5488,7 @@ export const Actions = {
           payoutDetail: z.string().nullable(),
           w9OnFile: z.boolean(),
           agreementSigned: z.boolean(),
+          verifiedGoodStanding: z.boolean(),
           roundsThisYear: z.number(),
           status: z.string(),
           slug: z.string().nullable(),
@@ -5556,6 +5557,7 @@ export const Actions = {
           payoutDetail: a.payoutDetail,
           w9OnFile: a.w9OnFile === 1,
           agreementSigned: a.agreementSigned === 1,
+          verifiedGoodStanding: a.verifiedGoodStanding === 1,
           roundsThisYear: roundsById.get(a.id) ?? 0,
           status: fundraiserOrgStatus(a, Date.now()),
           slug: a.slug,
@@ -5580,7 +5582,7 @@ export const Actions = {
 
   reviewFundraiserApplication: defineAction({
     description:
-      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. Approval first refuses until the signed Coins for a Cause agreement is on file (Vonya, Dec 29, 2026 — California's commercial co-venturer rule requires the written contract, signed by two of the organization's officers, before any public promotion; the W-9 does NOT gate approval, only payout). Approval also re-checks the round limits (Vonya, Dec 29, 2026 — at most 2 fundraisers per calendar year, at least 3 months apart) and refuses, with the reason, rather than minting a round that would break them. When email is configured (EMAIL_API_KEY + EMAIL_FROM), approval also emails the organization its welcome message with both links, and the send is logged. Requires the admin code.",
+      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. Approval first refuses until the signed Coins for a Cause agreement is on file (Vonya, Dec 29, 2026 — California's commercial co-venturer rule requires the written contract, signed by two of the organization's officers, before any public promotion; the W-9 does NOT gate approval, only payout), and until Vonya has verified the organization is a charity in good standing (IRS Tax Exempt Organization Search + the California Attorney General's charity registry). Approval also re-checks the round limits (Vonya, Dec 29, 2026 — at most 2 fundraisers per calendar year, at least 3 months apart) and refuses, with the reason, rather than minting a round that would break them. When email is configured (EMAIL_API_KEY + EMAIL_FROM), approval also emails the organization its welcome message with both links, and the send is logged. Requires the admin code.",
     request: z.object({
       adminCode: z.string().min(1).max(64),
       applicationId: z.number().int().positive(),
@@ -5641,6 +5643,24 @@ export const Actions = {
           slug: null,
           dashboardToken: null,
           error: "Agreement not signed yet — email the Coins for a Cause agreement to the organization and check 'Agreement signed' when the signed copy comes back.",
+          emailConfigured: configured,
+          emailSent: false,
+        };
+      }
+      // Good-standing guardrail (Vonya, Dec 29, 2026): before an
+      // organization is promoted to the public, Vonya verifies it
+      // is a real charity in good standing — the IRS Tax Exempt
+      // Organization Search (EIN matches, exempt status not
+      // revoked) and the California Attorney General's charity
+      // registry (not on the "may not operate" list). Approval
+      // refuses until she has checked "Verified in good standing"
+      // in the admin panel.
+      if (app.verifiedGoodStanding !== 1) {
+        return {
+          ok: false,
+          slug: null,
+          dashboardToken: null,
+          error: "Not verified yet — check the organization in the IRS Tax Exempt Organization Search and the California Attorney General's charity registry, then check 'Verified in good standing'.",
           emailConfigured: configured,
           emailSent: false,
         };
@@ -5786,6 +5806,154 @@ export const Actions = {
         .where(eq(schema.fundraiserApplications.id, app.id));
       ctx.invalidateQueries();
       return { ok: true, agreementSigned: args.agreementSigned, error: null };
+    },
+  }),
+
+  setFundraiserVerifiedGoodStanding: defineAction({
+    description:
+      "Owner-only: records whether Vonya has verified the organization is a real charity in good standing — checked in the IRS Tax Exempt Organization Search (EIN matches, exempt status not revoked) and the California Attorney General's charity registry (not on the 'may not operate' list). The approve action refuses until this is on, alongside the signed agreement. Vonya flips this in the admin panel once she has run both checks. Requires the admin code.",
+    request: z.object({
+      adminCode: z.string().min(1).max(64),
+      applicationId: z.number().int().positive(),
+      verifiedGoodStanding: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      verifiedGoodStanding: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, verifiedGoodStanding: false, error: "That admin code didn't match." };
+      }
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      const app = rows[0];
+      if (!app) {
+        return { ok: false, verifiedGoodStanding: false, error: "That application wasn't found." };
+      }
+      await db
+        .update(schema.fundraiserApplications)
+        .set({ verifiedGoodStanding: args.verifiedGoodStanding ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.fundraiserApplications.id, app.id));
+      ctx.invalidateQueries();
+      return { ok: true, verifiedGoodStanding: args.verifiedGoodStanding, error: null };
+    },
+  }),
+
+  getFundraiserPayoutStatement: defineAction({
+    description:
+      "Owner-only: the data for one approved organization's printable payout statement — the written accounting Vonya sends with the payout (California Government Code § 12599.2(b)(3) requires a written accounting with each transfer). Returns the organization's legal name and EIN, the round's start/end dates, the itemized totals (each fundraiser pack's count and dollars, the Just Give count and total, gift purchases as a memo line — they are already inside the pack totals — the total collected, and the organization's 50% share), the payout method on file, and whether the W-9 is on file. Every money figure comes from getFundraiserTotals — the same totals the org's dashboard shows — so the statement can never disagree with the dashboard. Requires the admin code.",
+    request: z.object({
+      adminCode: z.string().min(1).max(64),
+      applicationId: z.number().int().positive(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      statement: z
+        .object({
+          orgName: z.string(),
+          ein: z.string().nullable(),
+          contactName: z.string(),
+          email: z.string(),
+          payoutMethod: z.string(),
+          payoutDetail: z.string().nullable(),
+          w9OnFile: z.boolean(),
+          status: z.string(),
+          activatedAt: z.string().nullable(),
+          expiresAt: z.string().nullable(),
+          byPack: z.array(
+            z.object({
+              packKey: z.string(),
+              coins: z.number(),
+              priceCents: z.number(),
+              count: z.number(),
+              grossCents: z.number(),
+            }),
+          ),
+          giveCount: z.number(),
+          giveCents: z.number(),
+          giftCount: z.number(),
+          giftGrossCents: z.number(),
+          purchaseCount: z.number(),
+          grossCents: z.number(),
+          earningsCents: z.number(),
+        })
+        .nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, error: "That admin code didn't match.", statement: null };
+      }
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      const app = rows[0];
+      if (!app) {
+        return { ok: false, error: "That application wasn't found.", statement: null };
+      }
+      if (app.status !== "approved") {
+        return {
+          ok: false,
+          error: "Payout statements are for approved fundraisers — this application hasn't been approved.",
+          statement: null,
+        };
+      }
+      // The money figures come from the one totals helper the
+      // dashboard also uses — no second set of math to drift.
+      const totals = await getFundraiserTotals(db, app.id);
+      // Memo breakdowns off the same purchase rows: how many of
+      // the sales were Just Give contributions, and how many pack
+      // sales were gift purchases (gift sales are already counted
+      // inside the pack lines above — never added twice).
+      const purchases = await db
+        .select()
+        .from(schema.fundraiserPurchases)
+        .where(eq(schema.fundraiserPurchases.orgId, app.id));
+      let giveCount = 0;
+      let giftCount = 0;
+      let giftGrossCents = 0;
+      for (const p of purchases) {
+        if (p.kind === "give") giveCount += 1;
+        if (p.kind === "pack" && p.giftToken) {
+          giftCount += 1;
+          giftGrossCents += p.amountCents;
+        }
+      }
+      return {
+        ok: true,
+        error: null,
+        statement: {
+          orgName: app.orgName,
+          ein: app.ein,
+          contactName: app.contactName,
+          email: app.email,
+          payoutMethod: app.payoutMethod,
+          payoutDetail: app.payoutDetail,
+          w9OnFile: app.w9OnFile === 1,
+          status: fundraiserOrgStatus(app, Date.now()),
+          activatedAt:
+            app.activatedAt != null ? new Date(app.activatedAt).toISOString() : null,
+          expiresAt:
+            app.expiresAt != null ? new Date(app.expiresAt).toISOString() : null,
+          byPack: totals.byPack,
+          giveCount,
+          giveCents: totals.giveCents,
+          giftCount,
+          giftGrossCents,
+          purchaseCount: totals.purchaseCount,
+          grossCents: totals.grossCents,
+          earningsCents: totals.earningsCents,
+        },
+      };
     },
   }),
 
@@ -5984,7 +6152,7 @@ export const Actions = {
       if (args.kind === "give" && args.gift) {
         return {
           ok: false,
-          error: "A Just Give donation is a gift already — it doesn't carry coins to pass on.",
+          error: "A Just Give contribution is a gift already — it doesn't carry coins to pass on.",
           stripeUrl: null,
           giftToken: null,
         };
@@ -6035,7 +6203,7 @@ export const Actions = {
 
   getFundraiserDashboard: defineAction({
     description:
-      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give donations, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days after the fundraiser ends and the org's W-9 is on file (counted from the W-9's arrival when that comes later), by the method the org chose. It also reports whether the org's Form W-9 is on file, so the dashboard can note that the payout goes out once the W-9 is in, and Vonya's Google review link (the google_review_link owner setting, blank when she has cleared it) so the ended state can carry the plain review ask. It also reports the org's standing on this season's Coins for a Cause leaderboard (rank + season total; rank null when the org has no purchase inside the current season).",
+      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give contributions, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days after the fundraiser ends and the org's W-9 is on file (counted from the W-9's arrival when that comes later), by the method the org chose. It also reports whether the org's Form W-9 is on file, so the dashboard can note that the payout goes out once the W-9 is in, and Vonya's Google review link (the google_review_link owner setting, blank when she has cleared it) so the ended state can carry the plain review ask. It also reports the org's standing on this season's Coins for a Cause leaderboard (rank + season total; rank null when the org has no purchase inside the current season).",
     request: z.object({ token: z.string().min(8).max(80) }),
     response: z.object({
       found: z.boolean(),
@@ -6288,7 +6456,7 @@ export const Actions = {
 
   recordFundraiserPurchase: defineAction({
     description:
-      "Records a completed fundraiser payment — run ONLY by the Stripe webhook when a checkout carrying a fundraiser marker completes (there is no client path to it). Credits the buyer the pack's coins through the same rules as a regular pack credit (+50 first-purchase bonus on their first-ever credit, largest-pack tier raised), or — for a gift purchase — flips the gift to claimable instead of crediting the buyer. Just Give donations credit no coins. Either way it records the purchase with the supporter's optional name and message and the organization's 50% earnings. A checkout token can only ever be recorded once.",
+      "Records a completed fundraiser payment — run ONLY by the Stripe webhook when a checkout carrying a fundraiser marker completes (there is no client path to it). Credits the buyer the pack's coins through the same rules as a regular pack credit (+50 first-purchase bonus on their first-ever credit, largest-pack tier raised), or — for a gift purchase — flips the gift to claimable instead of crediting the buyer. Just Give contributions credit no coins. Either way it records the purchase with the supporter's optional name and message and the organization's 50% earnings. A checkout token can only ever be recorded once.",
     request: z.object({
       playerKey: z.string().min(8).max(64),
       slug: z.string().min(1).max(60),
@@ -6340,7 +6508,7 @@ export const Actions = {
       } else {
         // No intent row (e.g. the raw link was shared outside the
         // game): identify a pack by the amount; anything else is a
-        // Just Give donation.
+        // Just Give contribution.
         const byAmount = FUND_PACKS.find((p) => p.priceCents === args.amountCents);
         if (byAmount) {
           kind = "pack";
