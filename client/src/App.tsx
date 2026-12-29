@@ -2860,6 +2860,149 @@ function SupporterWall({ supporters }: { supporters: FundSupporter[] }) {
   );
 }
 
+// Shared fundraiser trust copy (Dec 29, 2026): the secure-payments
+// notice shown by every fundraiser buy/donate control, and the
+// VJP legitimacy line pointing readers at the business website.
+const FUND_SECURE_NOTICE =
+  "🔒 Secure checkout: Payments are processed by Stripe, a certified secure payment provider. Your card details go directly to Stripe — VJP Tax & Financial Services never sees or stores your card number. You'll receive an email receipt from Stripe for every purchase.";
+
+function FundSecureNotice({ className = "" }: { className?: string }) {
+  return (
+    <p className={`text-xs leading-relaxed text-[var(--dim)] ${className}`}>
+      {FUND_SECURE_NOTICE}
+    </p>
+  );
+}
+
+function FundLegitLine({ className = "" }: { className?: string }) {
+  return (
+    <p className={`text-sm leading-relaxed text-[var(--dim)] ${className}`}>
+      Dollars &amp; Sense is the financial-literacy game of VJP Tax &amp;
+      Financial Services — a Long Beach, CA business serving clients since
+      2010. Get to know us at{" "}
+      <a
+        href="https://vjptaxservices.com"
+        target="_blank"
+        rel="noreferrer"
+        className="font-semibold text-[var(--accent)] underline"
+      >
+        vjptaxservices.com
+      </a>
+      .
+    </p>
+  );
+}
+
+// The fundraiser FAQ (Dec 29, 2026) — shown in the Vault section
+// and on the public org page, in Vonya's approved wording.
+function FundFaq() {
+  const groups: { title: string; items: [string, ReactNode][] }[] = [
+    {
+      title: "For organizations",
+      items: [
+        [
+          "Who can apply?",
+          <>Nonprofits, schools, and organizations — not individuals. Applying is free.</>,
+        ],
+        [
+          "How long until we’re approved?",
+          <>Please allow 2–5 business days after you submit your application.</>,
+        ],
+        [
+          "How much do we earn?",
+          <>
+            50% of every coin pack and Just Give donation made through your
+            link during your 10 days. Example: 10 supporters buying the
+            $19.99 pack = $100.00 for your organization.
+          </>,
+        ],
+        ["How long does it run?", <>10 days from approval.</>],
+        [
+          "When do we get paid?",
+          <>
+            5–7 business days after your fundraiser ends AND your Form W-9
+            is on file, to your business account — bank transfer, check by
+            mail, or Zelle (the account name must match your organization).
+            If your W-9 arrives after your fundraiser ends, the 5–7
+            business days count from when the W-9 is received.
+          </>,
+        ],
+        [
+          "Why a W-9?",
+          <>
+            This fundraiser pays out real money, and the IRS requires a
+            completed Form W-9 before payout can be released. Your approval
+            email includes the link to the official IRS form — complete it,
+            sign it, and email it to info@vjptaxservices.com.
+          </>,
+        ],
+        [
+          "Who should we share our link with?",
+          <>
+            People you know who support your community — members, families,
+            friends, supporters — by text or email, with their permission.
+            Please don&rsquo;t send it to strangers.
+          </>,
+        ],
+        [
+          "What happens when our 10 days end?",
+          <>
+            Your page closes to new purchases, your final total locks in,
+            and payout begins. Supporters keep their coins and keep playing.
+          </>,
+        ],
+      ],
+    },
+    {
+      title: "For supporters",
+      items: [
+        [
+          "Do my coins expire when the fundraiser ends?",
+          <>
+            No — your coins are in your own game account, yours to keep and
+            play with.
+          </>,
+        ],
+        [
+          "Can I gift coins?",
+          <>
+            Yes — choose the gift option when you buy a pack and you&rsquo;ll
+            get a gift link to send a friend. Gift links can be claimed even
+            after the fundraiser ends, and each gift can be claimed once.
+          </>,
+        ],
+        [
+          "Is my payment secure?",
+          <>
+            Yes — see the secure checkout notice shown with every purchase
+            and donation.
+          </>,
+        ],
+      ],
+    },
+  ];
+  return (
+    <div>
+      <p className="font-display text-base font-bold">Frequently asked questions</p>
+      {groups.map((g) => (
+        <div key={g.title}>
+          <p className="mt-3 text-xs font-bold uppercase tracking-widest text-[var(--dim)]">
+            {g.title}
+          </p>
+          <ul className="mt-2 flex flex-col gap-3">
+            {g.items.map(([q, a]) => (
+              <li key={q}>
+                <p className="text-sm font-bold">{q}</p>
+                <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">{a}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // The Vault section: purpose, the 10-players earnings breakdown,
 // how it works, pass-it-on, the instructions, the application
 // form, and the disclaimer — in Vonya's approved wording.
@@ -2987,10 +3130,15 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
         <li><strong className="text-[var(--text)]">Real money means one tax form:</strong> this fundraiser pays out real money, so if your organization is approved, a completed <strong className="text-[var(--text)]">Form W-9</strong> is required — your payout is released only once your W-9 is on file with us. If your W-9 arrives after your fundraiser ends, the 5–7 business days count from when we receive it. (Your approval email includes the link to the official IRS form.)</li>
       </ul>
 
+      <div className="mt-4">
+        <FundFaq />
+      </div>
+
       <p className="font-display mt-4 text-base font-bold">Apply for a fundraiser</p>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Once submitted, please allow <strong className="text-[var(--text)]">2–5 business days</strong> for approval.
       </p>
+      <FundLegitLine className="mt-2" />
       {sent ? (
         <div className="mt-2 rounded-2xl border border-[var(--mint)] bg-[var(--mint)]/10 p-4" role="status">
           <p className="font-semibold text-[var(--text)]">
@@ -3372,10 +3520,10 @@ function FundraiserOrgPage({
                   {error}
                 </p>
               )}
-              <p className="mt-3 text-xs text-[var(--dim)]">
-                Secure checkout by Stripe. Coins land in your wallet as soon as
-                your payment completes (gift coins wait on the gift link for your
-                friend).
+              <FundSecureNotice className="mt-3" />
+              <p className="mt-2 text-xs text-[var(--dim)]">
+                Coins land in your wallet as soon as your payment completes
+                (gift coins wait on the gift link for your friend).
               </p>
             </section>
           )}
@@ -3408,6 +3556,12 @@ function FundraiserOrgPage({
               <SupporterWall supporters={data.supporters} />
             </div>
           </section>
+
+          <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+            <FundFaq />
+          </section>
+
+          <FundLegitLine />
 
           <p className="text-xs leading-relaxed text-[var(--dim)]">{FUND_DISCLAIMER}</p>
         </>
