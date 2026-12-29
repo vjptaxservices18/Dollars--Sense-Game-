@@ -2808,13 +2808,13 @@ function FriendsSection({
 // breakdown, the instructions, and the application; Vonya approves
 // applications (admin panel in Owner settings); an approved org
 // gets a special link (?fund=SLUG) with a 10-day window and earns
-// 50% of purchases and Just Give donations through it; buyers can
+// 50% of purchases and Just Give contributions through it; buyers can
 // gift their coins onward with a gift link (?gift=TOKEN); the org
 // follows along on a private dashboard (?org=TOKEN).
 // ---------------------------------------------------------------------------
 
 const FUND_DISCLAIMER =
-  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Sole proprietors are not eligible, and organizations with annual revenue over $1,000,000 are not eligible. Each fundraiser runs a full 10 days. Extensions aren't offered — when the 10 days end, the fundraiser closes. An organization may run up to 2 fundraisers per calendar year, at least 3 months apart. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
+  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Sole proprietors are not eligible, and organizations with annual revenue over $1,000,000 are not eligible. Each fundraiser runs a full 10 days. Extensions aren't offered — when the 10 days end, the fundraiser closes. An organization may run up to 2 fundraisers per calendar year, at least 3 months apart. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” contributions made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
 
 const fundMoney = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -2865,7 +2865,7 @@ function SupporterWall({ supporters }: { supporters: FundSupporter[] }) {
 }
 
 // Shared fundraiser trust copy (Dec 29, 2026): the secure-payments
-// notice shown by every fundraiser buy/donate control, and the
+// notice shown by every fundraiser buy/give control, and the
 // VJP legitimacy line pointing readers at the business website.
 const FUND_SECURE_NOTICE =
   "🔒 Secure checkout: Payments are processed by Stripe, a certified secure payment provider. Your card details go directly to Stripe — VJP Tax & Financial Services never sees or stores your card number. You'll receive an email receipt from Stripe for every purchase.";
@@ -2947,7 +2947,7 @@ function FundFaq() {
         [
           "How much do we earn?",
           <>
-            50% of every coin pack and Just Give donation made through your
+            50% of every coin pack and Just Give contribution made through your
             link during your 10 days. Example: 10 supporters buying the
             $19.99 pack = $100.00 for your organization.
           </>,
@@ -3019,7 +3019,7 @@ function FundFaq() {
           "Is my payment secure?",
           <>
             Yes — see the secure checkout notice shown with every purchase
-            and donation.
+            and gift.
           </>,
         ],
       ],
@@ -3233,7 +3233,7 @@ function FundraiserSection({
       <p className="mt-2 text-sm text-[var(--dim)]">
         Real-life mix: 5 at $9.99, 3 at $19.99, and 2 at $50 ={" "}
         <strong className="text-[var(--text)]">$105.00 from just 10 players.</strong>{" "}
-        “Just Give” donations through your link earn you 50% too.
+        “Just Give” contributions through your link earn you 50% too.
       </p>
 
       <FundraiserLeaderboard />
@@ -3415,7 +3415,7 @@ function FundraiserSection({
             />
             <span>
               I agree: our fundraiser link is active for 10 days; we earn 50% of
-              purchases and donations through it; funds are paid within 5–7
+              purchases and Just Give contributions through it; funds are paid within 5–7
               business days after it ends and our W-9 is on file, by the method
               above, to a business account in our organization&rsquo;s name. We
               understand this fundraiser pays out real money, and that if
@@ -3715,7 +3715,7 @@ function FundraiserOrgPage({
                     type="button"
                     disabled={checkout.isPending}
                     onClick={() => checkout.mutate({ kind: "give" })}
-                    aria-label={`Just Give — donate any amount to support ${data.orgName}`}
+                    aria-label={`Just Give — give any amount to support ${data.orgName}`}
                     className="flex items-center justify-between rounded-2xl border border-[var(--mint)]/60 bg-[var(--mint)]/10 px-4 py-3 text-left disabled:opacity-50"
                   >
                     <span className="font-display font-black">💛 Just Give</span>
@@ -4150,6 +4150,205 @@ function FundraiserGiftHost({
   );
 }
 
+// The printable payout statement (Vonya, Dec 29, 2026): the
+// written accounting that goes with each organization's payout —
+// California Government Code § 12599.2(b)(3) requires a written
+// accounting with each transfer. Rendered with plain light-paper
+// styling (never the game theme) so Print / Save-as-PDF produces a
+// clean document Vonya can email or hand over with the payment.
+// Every figure comes from the server's one totals helper — the
+// same numbers the organization's own dashboard shows.
+type FundPayoutStatementData = NonNullable<
+  ApiResponse<typeof api, "getFundraiserPayoutStatement">["statement"]
+>;
+
+const PAYOUT_METHOD_LABELS: Record<string, string> = {
+  bank: "Bank transfer",
+  check: "Check by mail",
+  zelle: "Zelle",
+};
+
+function FundraiserPayoutStatement({
+  s,
+  onClose,
+}: {
+  s: FundPayoutStatementData;
+  onClose: () => void;
+}) {
+  const fmtDate = (iso: string | null) =>
+    iso
+      ? new Date(iso).toLocaleDateString("en-US", {
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+        })
+      : "—";
+  const row = {
+    display: "flex",
+    justifyContent: "space-between",
+    gap: 16,
+    padding: "7px 0",
+    borderBottom: "1px solid #e2e2e2",
+    fontSize: 14,
+  } as const;
+  return (
+    <div className="mt-3">
+      <style>{`
+        @media print {
+          body * { visibility: hidden !important; }
+          #fund-payout-statement, #fund-payout-statement * { visibility: visible !important; }
+          #fund-payout-statement { position: absolute !important; left: 0; top: 0; width: 100%; }
+          .fund-statement-noprint { display: none !important; }
+        }
+      `}</style>
+      <div
+        id="fund-payout-statement"
+        style={{
+          background: "#ffffff",
+          color: "#111111",
+          borderRadius: 12,
+          padding: "28px 30px",
+          fontFamily: "Georgia, 'Times New Roman', serif",
+          lineHeight: 1.5,
+        }}
+      >
+        <div style={{ textAlign: "center" }}>
+          <p style={{ fontSize: 22, fontWeight: 700, margin: 0 }}>
+            VJP Tax &amp; Financial Services
+          </p>
+          <p style={{ fontSize: 16, margin: "4px 0 0" }}>
+            Coins for a Cause — Payout Statement
+          </p>
+          <p style={{ fontSize: 12.5, color: "#444", margin: "4px 0 0" }}>
+            3711 Long Beach Blvd, Suite 4057, Long Beach, CA · 562-249-8046 ·
+            info@vjptaxservices.com
+          </p>
+        </div>
+        <hr style={{ border: "none", borderTop: "2px solid #111", margin: "16px 0" }} />
+        <p style={{ fontSize: 14, margin: "4px 0" }}>
+          <strong>Organization:</strong> {s.orgName}
+          {s.ein ? (
+            <>
+              {"  ·  "}
+              <strong>EIN:</strong> {s.ein}
+            </>
+          ) : null}
+        </p>
+        <p style={{ fontSize: 14, margin: "4px 0" }}>
+          <strong>Contact:</strong> {s.contactName} · {s.email}
+        </p>
+        <p style={{ fontSize: 14, margin: "4px 0" }}>
+          <strong>Fundraiser round:</strong> {fmtDate(s.activatedAt)} –{" "}
+          {fmtDate(s.expiresAt)} ({s.status})
+        </p>
+        <div style={{ marginTop: 14 }}>
+          {s.byPack.map((p) => (
+            <div key={p.packKey} style={row}>
+              <span>
+                Coin pack — {p.coins.toLocaleString()} coins (
+                {fundMoney(p.priceCents)} each) × {p.count}
+              </span>
+              <span>{fundMoney(p.grossCents)}</span>
+            </div>
+          ))}
+          <div style={row}>
+            <span>Just Give contributions × {s.giveCount}</span>
+            <span>{fundMoney(s.giveCents)}</span>
+          </div>
+          {s.giftCount > 0 && (
+            <div style={{ ...row, fontStyle: "italic", color: "#444" }}>
+              <span>
+                Memo: gift purchases × {s.giftCount} (already included in the
+                coin pack totals above)
+              </span>
+              <span>{fundMoney(s.giftGrossCents)}</span>
+            </div>
+          )}
+          <div style={{ ...row, fontWeight: 700, borderBottom: "2px solid #111" }}>
+            <span>Total collected ({s.purchaseCount} payments)</span>
+            <span>{fundMoney(s.grossCents)}</span>
+          </div>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              gap: 16,
+              padding: "10px 0 2px",
+              fontSize: 17,
+              fontWeight: 700,
+            }}
+          >
+            <span>Organization&rsquo;s share (50%)</span>
+            <span>{fundMoney(s.earningsCents)}</span>
+          </div>
+        </div>
+        <p style={{ fontSize: 14, margin: "14px 0 4px" }}>
+          <strong>Payout method:</strong>{" "}
+          {PAYOUT_METHOD_LABELS[s.payoutMethod] ?? s.payoutMethod}
+          {s.payoutDetail ? ` — ${s.payoutDetail}` : ""}
+        </p>
+        <p style={{ fontSize: 14, margin: "4px 0" }}>
+          <strong>Form W-9 on file:</strong>{" "}
+          {s.w9OnFile
+            ? "Yes"
+            : "Not yet — the payout is released once the W-9 is on file."}
+        </p>
+        <p style={{ fontSize: 13, color: "#333", margin: "14px 0" }}>
+          This statement is the written accounting for this transfer under the
+          Coins for a Cause fundraising agreement between VJP Tax &amp;
+          Financial Services and {s.orgName}, provided pursuant to California
+          Government Code § 12599.2(b)(3). These figures match the
+          organization&rsquo;s fundraiser dashboard.
+        </p>
+        <div
+          style={{
+            marginTop: 18,
+            padding: "14px 16px",
+            border: "1px dashed #999",
+            fontSize: 14,
+          }}
+        >
+          <p style={{ margin: "2px 0" }}>
+            Paid on: ______________________&nbsp;&nbsp;&nbsp; Paid via:
+            ______________________
+          </p>
+          <p style={{ margin: "10px 0 2px" }}>
+            Reference / check no.: ______________________&nbsp;&nbsp;&nbsp; Paid
+            by: ______________________
+          </p>
+        </div>
+        <p
+          style={{
+            fontSize: 12.5,
+            color: "#444",
+            textAlign: "center",
+            margin: "16px 0 0",
+          }}
+        >
+          Thank you for fundraising for community financial literacy. Questions?
+          info@vjptaxservices.com · 562-249-8046
+        </p>
+      </div>
+      <div className="fund-statement-noprint mt-2 flex gap-2">
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-black text-[var(--accent-ink)]"
+        >
+          🖨️ Print / Save as PDF
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--dim)]"
+        >
+          Close
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // Owner-only fundraiser admin: Vonya's approval view. Lives under
 // Owner settings; gated by the admin code she sets there.
 function FundraiserAdmin() {
@@ -4233,6 +4432,35 @@ function FundraiserAdmin() {
     onError: (e) =>
       setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
   });
+  const verified = useMutation({
+    mutationFn: async (args: { id: number; verifiedGoodStanding: boolean }) =>
+      await api.setFundraiserVerifiedGoodStanding({
+        adminCode: code,
+        applicationId: args.id,
+        verifiedGoodStanding: args.verifiedGoodStanding,
+      }),
+    onSuccess: (res) => {
+      if (!res.ok) {
+        setNote(res.error ?? "That didn't go through.");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["fundraiser-admin", code] });
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
+  // The printable payout statement (the written accounting that
+  // goes with each payout) — fetched on demand for one approved
+  // organization and shown in a print-friendly view below.
+  const [statementFor, setStatementFor] = useState<number | null>(null);
+  const statement = useQuery({
+    queryKey: ["fundraiser-payout-statement", code, statementFor],
+    queryFn: () =>
+      api.getFundraiserPayoutStatement({
+        adminCode: code,
+        applicationId: statementFor ?? 0,
+      }),
+    enabled: code.length > 0 && statementFor != null,
+  });
   const copyText = (text: string, id: string) => {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(
@@ -4258,8 +4486,11 @@ function FundraiserAdmin() {
         haven&rsquo;t.
       </p>
       <p className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3 py-2 text-sm font-semibold" role="note">
-        📝 Before approving: email the organization the agreement + W-9 link.
-        Approve only after the signed agreement (two officers) is back.
+        📝 Before approving: email the organization the agreement + W-9 link,
+        and check the organization in the IRS Tax Exempt Organization Search
+        and the California Attorney General&rsquo;s charity registry. Approve
+        only after the signed agreement (two officers) is back AND the
+        organization is verified in good standing.
       </p>
       {admin.data?.ok && !admin.data.emailConfigured && (
         <p className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3 py-2 text-sm font-semibold" role="status">
@@ -4352,10 +4583,25 @@ function FundraiserAdmin() {
                           : "— approve unlocks once the signed copy is back"}
                       </span>
                     </label>
+                    <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                      <input
+                        type="checkbox"
+                        checked={a.verifiedGoodStanding}
+                        disabled={verified.isPending}
+                        onChange={(e) => verified.mutate({ id: a.id, verifiedGoodStanding: e.target.checked })}
+                        aria-label={`Verified in good standing for ${a.orgName}`}
+                      />
+                      ✅ Verified in good standing
+                      <span className="font-normal text-[var(--dim)]">
+                        {a.verifiedGoodStanding
+                          ? "— checked in the IRS exempt search + CA Attorney General registry"
+                          : "— approve unlocks once you've checked the IRS + CA Attorney General registries"}
+                      </span>
+                    </label>
                     <div className="mt-2 flex gap-2">
                       <button
                         type="button"
-                        disabled={review.isPending || !a.agreementSigned}
+                        disabled={review.isPending || !a.agreementSigned || !a.verifiedGoodStanding}
                         onClick={() => review.mutate({ id: a.id, decision: "approve" })}
                         className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-black text-[var(--accent-ink)] disabled:opacity-50"
                       >
@@ -4425,6 +4671,23 @@ function FundraiserAdmin() {
                   <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
                     <input
                       type="checkbox"
+                      checked={a.verifiedGoodStanding}
+                      disabled={verified.isPending}
+                      onChange={(e) => verified.mutate({ id: a.id, verifiedGoodStanding: e.target.checked })}
+                      aria-label={`Verified in good standing for ${a.orgName}`}
+                    />
+                    ✅ Verified in good standing
+                    <span className="font-normal text-[var(--dim)]">
+                      {a.verifiedGoodStanding
+                        ? "— checked in the IRS exempt search + CA Attorney General registry"
+                        : "— not verified yet"}
+                    </span>
+                  </label>
+                )}
+                {a.slug && (
+                  <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                    <input
+                      type="checkbox"
                       checked={a.w9OnFile}
                       disabled={w9.isPending}
                       onChange={(e) => w9.mutate({ id: a.id, w9OnFile: e.target.checked })}
@@ -4437,6 +4700,31 @@ function FundraiserAdmin() {
                         : "— payout waits until it's in"}
                     </span>
                   </label>
+                )}
+                {a.slug && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={() => setStatementFor(statementFor === a.id ? null : a.id)}
+                      className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--text)]"
+                    >
+                      🧾 Payout statement
+                    </button>
+                    {statementFor === a.id && statement.isPending && (
+                      <p className="mt-2 text-sm text-[var(--dim)]">Loading statement…</p>
+                    )}
+                    {statementFor === a.id && statement.data && !statement.data.ok && (
+                      <p className="mt-2 text-sm font-semibold text-[var(--danger)]" role="alert">
+                        {statement.data.error ?? "That statement didn't load."}
+                      </p>
+                    )}
+                    {statementFor === a.id && statement.data?.statement && (
+                      <FundraiserPayoutStatement
+                        s={statement.data.statement}
+                        onClose={() => setStatementFor(null)}
+                      />
+                    )}
+                  </div>
                 )}
                 {a.emails.length > 0 && (
                   <div className="mt-2 flex flex-col gap-0.5 text-sm text-[var(--dim)]">
@@ -35026,7 +35314,7 @@ const SETTING_LABELS: Record<string, { label: string; hint: string; kind: "url" 
     kind: "url",
   },
   fundraiser_link_give: {
-    label: "Stripe payment link — Fundraiser “Just Give” donations",
+    label: "Stripe payment link — Fundraiser “Just Give” contributions",
     hint: "Needs a Stripe payment link with customer-set pricing (let the supporter type their own amount, minimum $1). Leave blank and Just Give shows “opening soon.”",
     kind: "url",
   },
