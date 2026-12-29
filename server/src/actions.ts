@@ -5114,12 +5114,12 @@ export const Actions = {
 
   submitFundraiserApplication: defineAction({
     description:
-      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals — and the organization must have been in service for at least 3 years (Vonya, Dec 29, 2026): the applicant confirms that with a required checkbox, and a submission without the confirmation is refused. The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
+      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals — and the organization must have been in service for at least 3 years (Vonya, Dec 29, 2026): the applicant confirms that with a required checkbox, and a submission without the confirmation is refused. The organization's EIN is required (Vonya, Dec 29, 2026) — needed for approval and payout — and sole proprietorships and organizations with annual revenue over $1,000,000 are not eligible: the applicant confirms both exclusions with a second required checkbox, enforced and stored the same way. The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
     request: z.object({
       playerKey: z.string().min(8).max(64),
       orgName: z.string().trim().min(2).max(120),
       orgType: z.enum(["nonprofit", "school", "other"]),
-      ein: z.string().trim().max(20).optional(),
+      ein: z.string().trim().min(1).max(20),
       contactName: z.string().trim().min(2).max(80),
       email: z.string().trim().min(5).max(120),
       phone: z.string().trim().max(30).optional(),
@@ -5127,6 +5127,7 @@ export const Actions = {
       payoutDetail: z.string().trim().max(300).optional(),
       agreesTerms: z.boolean(),
       confirmsThreeYears: z.boolean(),
+      confirmsEligibility: z.boolean(),
     }),
     response: z.object({
       ok: z.boolean(),
@@ -5135,11 +5136,28 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await getOrCreatePlayer(db, args.playerKey);
+      // The EIN is required (Vonya, Dec 29, 2026) — approval and
+      // payout both depend on it. Light format sanity only: nine
+      // digits, hyphen optional.
+      if (args.ein.replace(/\D/g, "").length !== 9) {
+        return {
+          ok: false,
+          error:
+            "Please enter your organization's EIN — it's required for approval and payout.",
+        };
+      }
       if (!args.confirmsThreeYears) {
         return {
           ok: false,
           error:
             "Fundraisers are open to organizations that have been in service for at least 3 years — please check the box confirming your organization qualifies.",
+        };
+      }
+      if (!args.confirmsEligibility) {
+        return {
+          ok: false,
+          error:
+            "Fundraisers are not open to sole proprietorships or to organizations with annual revenue over $1,000,000 — please check the box confirming your organization qualifies.",
         };
       }
       if (!args.agreesTerms) {
@@ -5175,7 +5193,7 @@ export const Actions = {
       await db.insert(schema.fundraiserApplications).values({
         orgName: args.orgName,
         orgType: args.orgType,
-        ein: args.ein ? args.ein : null,
+        ein: args.ein,
         contactName: args.contactName,
         email: args.email,
         phone: args.phone ? args.phone : null,
@@ -5183,6 +5201,7 @@ export const Actions = {
         payoutDetail: args.payoutDetail ? args.payoutDetail : null,
         agreesTerms: 1,
         confirmsThreeYears: 1,
+        confirmsEligibility: 1,
         status: "pending",
         applicantPlayerKey: args.playerKey,
       });

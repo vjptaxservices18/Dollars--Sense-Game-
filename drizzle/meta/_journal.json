@@ -239,6 +239,13 @@
       "when": 1797476654921,
       "tag": "0034_add_fundraiser_three_years",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797563054921,
+      "tag": "0035_add_fundraiser_eligibility",
+      "breakpoints": true
     }
   ]
 }

@@ -2810,7 +2810,7 @@ function FriendsSection({
 // ---------------------------------------------------------------------------
 
 const FUND_DISCLAIMER =
-  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
+  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Sole proprietors are not eligible, and organizations with annual revenue over $1,000,000 are not eligible. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
 
 const fundMoney = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -2918,7 +2918,7 @@ function FundFaq() {
       items: [
         [
           "Who can apply?",
-          <>Nonprofits, schools, and organizations — not individuals — that have been in service for at least 3 years. Applying is free.</>,
+          <>Nonprofits, schools, and organizations — not individuals or sole proprietors — that have been in service for at least 3 years and have annual revenue of $1,000,000 or less. Applying is free.</>,
         ],
         [
           "How long until we’re approved?",
@@ -3033,6 +3033,7 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
   const [payoutDetail, setPayoutDetail] = useState("");
   const [agrees, setAgrees] = useState(false);
   const [threeYears, setThreeYears] = useState(false);
+  const [eligibility, setEligibility] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -3042,7 +3043,7 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
         playerKey,
         orgName: orgName.trim(),
         orgType,
-        ein: ein.trim() ? ein.trim() : undefined,
+        ein: ein.trim(),
         contactName: contactName.trim(),
         email: email.trim(),
         phone: phone.trim() ? phone.trim() : undefined,
@@ -3050,6 +3051,7 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
         payoutDetail: payoutDetail.trim() ? payoutDetail.trim() : undefined,
         agreesTerms: agrees,
         confirmsThreeYears: threeYears,
+        confirmsEligibility: eligibility,
       }),
     onSuccess: (res) => {
       if (res.ok) {
@@ -3171,6 +3173,13 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
           className="mt-2 flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
+            // The EIN is required (Vonya, Dec 29, 2026): nine
+            // digits, hyphen optional. The server enforces this
+            // too — this check just answers faster and friendlier.
+            if (ein.replace(/\D/g, "").length !== 9) {
+              setError("Please enter your organization's EIN — it's required for approval and payout.");
+              return;
+            }
             submit.mutate();
           }}
         >
@@ -3187,8 +3196,8 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
             </select>
           </label>
           <label className={labelCls}>
-            EIN <span className="font-normal text-[var(--dim)]">(optional — helps us verify nonprofits)</span>
-            <input className={inputCls} value={ein} onChange={(e) => setEin(e.target.value)} maxLength={20} aria-label="EIN (optional)" />
+            EIN <span className="font-normal text-[var(--dim)]">(required — for approval and payout)</span>
+            <input className={inputCls} value={ein} onChange={(e) => setEin(e.target.value)} maxLength={20} required aria-label="EIN (required)" />
           </label>
           <label className={labelCls}>
             Your name (contact person)
@@ -3248,6 +3257,19 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
             />
             <span>
               Our organization has been in service for at least 3 years.
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm text-[var(--dim)]">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={eligibility}
+              onChange={(e) => setEligibility(e.target.checked)}
+              aria-label="We are not a sole proprietorship, and our organization's annual revenue is $1,000,000 or less"
+            />
+            <span>
+              We are not a sole proprietorship, and our organization&rsquo;s
+              annual revenue is $1,000,000 or less.
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm text-[var(--dim)]">
