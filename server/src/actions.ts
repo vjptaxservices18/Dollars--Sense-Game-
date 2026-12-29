@@ -965,6 +965,108 @@ async function getFundraiserTotals(db: Db, orgId: number) {
   };
 }
 
+// ---- Fundraiser friendly competition (Vonya, Dec 29, 2026) ----------------
+// Two recognition boards for Coins for a Cause. Recognition only —
+// the money rules never change: every organization earns the same
+// flat 50%. (1) A public season leaderboard in the Vault ranks
+// organizations by total raised in the current season (the current
+// calendar quarter). (2) A Top Supporters strip on each org's
+// public page ranks its top named supporters by total given —
+// names only, never a per-person amount.
+
+const FUND_SEASON_LABELS = ["Jan–Mar", "Apr–Jun", "Jul–Sep", "Oct–Dec"];
+
+// The current season: the calendar quarter containing `nowMs`,
+// as [startMs, endMs) plus its plain label ("Jan–Mar").
+function fundraiserSeason(nowMs: number): {
+  startMs: number;
+  endMs: number;
+  label: string;
+} {
+  const d = new Date(nowMs);
+  const quarter = Math.floor(d.getMonth() / 3);
+  const start = new Date(d.getFullYear(), quarter * 3, 1);
+  const end = new Date(d.getFullYear(), quarter * 3 + 3, 1);
+  return {
+    startMs: start.getTime(),
+    endMs: end.getTime(),
+    label: FUND_SEASON_LABELS[quarter] ?? "",
+  };
+}
+
+type FundraiserLeaderboardEntry = {
+  orgId: number;
+  orgName: string;
+  totalRaisedCents: number;
+};
+
+// Every approved organization with at least one purchase inside
+// the current season, ranked by total raised — gross collected,
+// the same total the org pages and dashboards report. Ties break
+// on the organization name so the board order is stable.
+async function getFundraiserLeaderboard(
+  db: Db,
+  nowMs: number,
+): Promise<{ seasonLabel: string; entries: FundraiserLeaderboardEntry[] }> {
+  const season = fundraiserSeason(nowMs);
+  const orgs = await db
+    .select()
+    .from(schema.fundraiserApplications)
+    .where(eq(schema.fundraiserApplications.status, "approved"));
+  const names = new Map(orgs.map((o) => [o.id, o.orgName]));
+  const purchases = await db.select().from(schema.fundraiserPurchases);
+  const totals = new Map<number, number>();
+  for (const p of purchases) {
+    const t = p.createdAt.getTime();
+    if (t < season.startMs || t >= season.endMs) continue;
+    if (!names.has(p.orgId)) continue;
+    totals.set(p.orgId, (totals.get(p.orgId) ?? 0) + p.amountCents);
+  }
+  const entries = [...totals.entries()]
+    .map(([orgId, totalRaisedCents]) => ({
+      orgId,
+      orgName: names.get(orgId) ?? "Organization",
+      totalRaisedCents,
+    }))
+    .sort(
+      (a, b) =>
+        b.totalRaisedCents - a.totalRaisedCents ||
+        a.orgName.localeCompare(b.orgName),
+    );
+  return { seasonLabel: season.label, entries };
+}
+
+// The top named supporters of one organization's round, ranked by
+// total given (packs + Just Give attributed by buyer name). Names
+// only — the amounts rank them but are never returned. Blank names
+// (anonymous supporters) are skipped here; they still appear on
+// the supporter wall as "Anonymous supporter".
+async function getFundraiserTopSupporters(
+  db: Db,
+  orgId: number,
+  limit: number,
+): Promise<{ name: string }[]> {
+  const purchases = await db
+    .select()
+    .from(schema.fundraiserPurchases)
+    .where(eq(schema.fundraiserPurchases.orgId, orgId));
+  const byName = new Map<string, { name: string; totalCents: number }>();
+  for (const p of purchases) {
+    const name = (p.supporterName ?? "").trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    const entry = byName.get(key) ?? { name, totalCents: 0 };
+    entry.totalCents += p.amountCents;
+    byName.set(key, entry);
+  }
+  return [...byName.values()]
+    .sort(
+      (a, b) => b.totalCents - a.totalCents || a.name.localeCompare(b.name),
+    )
+    .slice(0, limit)
+    .map((e) => ({ name: e.name }));
+}
+
 // The admin gate: the code Vonya set in Owner settings. An empty
 // saved code means the admin view is closed to everyone.
 async function fundraiserAdminOk(db: Db, adminCode: string): Promise<boolean> {
@@ -5631,9 +5733,37 @@ export const Actions = {
     },
   }),
 
+  getFundraiserLeaderboard: defineAction({
+    description:
+      "The public Coins for a Cause season leaderboard shown in the Vault's Fundraiser section: organizations ranked by total raised in the current season (the current calendar quarter, labeled plainly, e.g. 'Jan–Mar'), with ranks so the client can medal the top three. Only organizations with at least one purchase inside the season appear. Recognition only — every organization still earns the same flat 50%.",
+    request: z.object({}),
+    response: z.object({
+      seasonLabel: z.string(),
+      entries: z.array(
+        z.object({
+          rank: z.number(),
+          orgName: z.string(),
+          totalRaisedCents: z.number(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const board = await getFundraiserLeaderboard(db, Date.now());
+      return {
+        seasonLabel: board.seasonLabel,
+        entries: board.entries.map((e, i) => ({
+          rank: i + 1,
+          orgName: e.orgName,
+          totalRaisedCents: e.totalRaisedCents,
+        })),
+      };
+    },
+  }),
+
   getFundraiserPage: defineAction({
     description:
-      "Loads an organization's public fundraiser page by its link slug: the org's name, whether its 10-day window is active or ended, the fundraiser packs (and whether each one's Stripe checkout is wired up yet), the Just Give availability, the players-joined count, and the recent supporter wall. Opening the page while the fundraiser is active also records this player as joined through the link.",
+      "Loads an organization's public fundraiser page by its link slug: the org's name, whether its 10-day window is active or ended, the fundraiser packs (and whether each one's Stripe checkout is wired up yet), the Just Give availability, the players-joined count, the recent supporter wall, and the org's top supporters (up to 5 named supporters ranked by total given — names only, never amounts). Opening the page while the fundraiser is active also records this player as joined through the link.",
     request: z.object({
       playerKey: z.string().min(8).max(64),
       slug: z.string().trim().min(1).max(60),
@@ -5655,6 +5785,7 @@ export const Actions = {
       ),
       giveHasLink: z.boolean(),
       playersJoined: z.number(),
+      topSupporters: z.array(z.object({ name: z.string() })),
       supporters: z.array(
         z.object({
           name: z.string().nullable(),
@@ -5682,6 +5813,7 @@ export const Actions = {
           packs: [],
           giveHasLink: false,
           playersJoined: 0,
+          topSupporters: [],
           supporters: [],
         };
       }
@@ -5696,6 +5828,7 @@ export const Actions = {
       const have = await ensureSettings(db);
       const totals = await getFundraiserTotals(db, org.id);
       const supporters = await getFundraiserSupporters(db, org.id, 10);
+      const topSupporters = await getFundraiserTopSupporters(db, org.id, 5);
       return {
         found: true,
         orgName: org.orgName,
@@ -5711,6 +5844,7 @@ export const Actions = {
         })),
         giveHasLink: fundraiserLinkFor(have, null, "give").length > 0,
         playersJoined: totals.playersJoined,
+        topSupporters,
         supporters,
       };
     },
@@ -5845,7 +5979,7 @@ export const Actions = {
 
   getFundraiserDashboard: defineAction({
     description:
-      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give donations, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days after the fundraiser ends and the org's W-9 is on file (counted from the W-9's arrival when that comes later), by the method the org chose. It also reports whether the org's Form W-9 is on file, so the dashboard can note that the payout goes out once the W-9 is in, and Vonya's Google review link (the google_review_link owner setting, blank when she has cleared it) so the ended state can carry the plain review ask.",
+      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give donations, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days after the fundraiser ends and the org's W-9 is on file (counted from the W-9's arrival when that comes later), by the method the org chose. It also reports whether the org's Form W-9 is on file, so the dashboard can note that the payout goes out once the W-9 is in, and Vonya's Google review link (the google_review_link owner setting, blank when she has cleared it) so the ended state can carry the plain review ask. It also reports the org's standing on this season's Coins for a Cause leaderboard (rank + season total; rank null when the org has no purchase inside the current season).",
     request: z.object({ token: z.string().min(8).max(80) }),
     response: z.object({
       found: z.boolean(),
@@ -5859,6 +5993,9 @@ export const Actions = {
       payoutMethod: z.string().nullable(),
       w9OnFile: z.boolean(),
       reviewLink: z.string(),
+      leaderboardRank: z.number().nullable(),
+      leaderboardSeasonTotalCents: z.number(),
+      leaderboardSeasonLabel: z.string(),
       playersJoined: z.number(),
       shares: z.number(),
       purchaseCount: z.number(),
@@ -5900,6 +6037,9 @@ export const Actions = {
         payoutMethod: null,
         w9OnFile: false,
         reviewLink: "",
+        leaderboardRank: null,
+        leaderboardSeasonTotalCents: 0,
+        leaderboardSeasonLabel: "",
         playersJoined: 0,
         shares: 0,
         purchaseCount: 0,
@@ -5919,6 +6059,8 @@ export const Actions = {
       const totals = await getFundraiserTotals(db, org.id);
       const supporters = await getFundraiserSupporters(db, org.id, 25);
       const have = await ensureSettings(db);
+      const board = await getFundraiserLeaderboard(db, now);
+      const boardIdx = board.entries.findIndex((e) => e.orgId === org.id);
       return {
         found: true,
         orgName: org.orgName,
@@ -5933,6 +6075,10 @@ export const Actions = {
         payoutMethod: org.payoutMethod,
         w9OnFile: org.w9OnFile === 1,
         reviewLink: (have.get("google_review_link") ?? "").trim(),
+        leaderboardRank: boardIdx >= 0 ? boardIdx + 1 : null,
+        leaderboardSeasonTotalCents:
+          boardIdx >= 0 ? (board.entries[boardIdx]?.totalRaisedCents ?? 0) : 0,
+        leaderboardSeasonLabel: board.seasonLabel,
         playersJoined: totals.playersJoined,
         shares: totals.shares,
         purchaseCount: totals.purchaseCount,

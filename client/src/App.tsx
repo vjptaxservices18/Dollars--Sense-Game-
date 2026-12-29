@@ -3047,6 +3047,67 @@ function FundFaq() {
   );
 }
 
+// Medal for leaderboard / top-supporter ranks 1–3 (Vonya,
+// Dec 29, 2026 — the friendly-competition boards).
+const FUND_MEDALS = ["🥇", "🥈", "🥉"];
+
+// The public Coins for a Cause season leaderboard (Vonya,
+// Dec 29, 2026): organizations ranked by total raised this
+// season (the current calendar quarter), medals for the top
+// three, shown inside the Vault's Fundraiser section. Friendly
+// framing only — the board is recognition, and every
+// organization still earns the same flat 50%.
+function FundraiserLeaderboard() {
+  const board = useQuery({
+    queryKey: ["fundraiser-leaderboard"],
+    queryFn: () => api.getFundraiserLeaderboard({}),
+  });
+  const data = board.data;
+  return (
+    <div className="mt-4">
+      <p className="font-display text-base font-bold">
+        🏆 Coins for a Cause Leaderboard
+      </p>
+      {board.isPending && (
+        <p className="mt-1 text-sm text-[var(--dim)]">Loading the board…</p>
+      )}
+      {data && (
+        <>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+            This season ({data.seasonLabel}) — organizations raising money
+            together while they teach money skills. The board is pure
+            bragging rights: every organization keeps 50% of what it
+            raises. 💛
+          </p>
+          {data.entries.length === 0 ? (
+            <p className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2.5 text-sm text-[var(--dim)]">
+              Be the first on the board — apply to run a Coins for a Cause
+              fundraiser.
+            </p>
+          ) : (
+            <ul className="mt-2 flex flex-col gap-1.5 text-sm">
+              {data.entries.map((e) => (
+                <li
+                  key={`${e.rank}-${e.orgName}`}
+                  className="flex items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2"
+                >
+                  <span>
+                    <span aria-hidden="true">
+                      {FUND_MEDALS[e.rank - 1] ?? `#${e.rank}`}
+                    </span>{" "}
+                    <strong>{e.orgName}</strong>
+                  </span>
+                  <strong>{fundMoney(e.totalRaisedCents)} raised</strong>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 // The Vault section: purpose, the 10-players earnings breakdown,
 // how it works, pass-it-on, the instructions, the application
 // form, and the disclaimer — in Vonya's approved wording.
@@ -3174,6 +3235,8 @@ function FundraiserSection({
         <strong className="text-[var(--text)]">$105.00 from just 10 players.</strong>{" "}
         “Just Give” donations through your link earn you 50% too.
       </p>
+
+      <FundraiserLeaderboard />
 
       <p className="font-display mt-4 text-base font-bold">How it works</p>
       <ol className="mt-1 list-decimal flex-col gap-1 pl-5 text-sm text-[var(--dim)]">
@@ -3698,6 +3761,27 @@ function FundraiserOrgPage({
             </button>
           </section>
 
+          {data.topSupporters.length > 0 && (
+            <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+              <h3 className="font-display text-lg font-bold">⭐ Top Supporters</h3>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                The biggest cheerleaders for {data.orgName} this round — thank
+                you! 💛
+              </p>
+              <ul className="mt-2 flex flex-col gap-1.5 text-sm">
+                {data.topSupporters.map((s, i) => (
+                  <li
+                    key={`${s.name}-${i}`}
+                    className="flex items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3.5 py-2"
+                  >
+                    <span aria-hidden="true">{FUND_MEDALS[i] ?? `${i + 1}.`}</span>
+                    <strong>{s.name}</strong>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
             <h3 className="font-display text-lg font-bold">💛 Supporter wall</h3>
             <div className="mt-2">
@@ -3821,6 +3905,14 @@ function FundraiserDashboardPage({
                   </p>
                 )}
               </div>
+            )}
+            {data.leaderboardRank != null && (
+              <p className="mt-3 rounded-2xl bg-[var(--accent)]/10 px-4 py-2.5 text-sm font-bold text-[var(--text)]">
+                🏆 You&rsquo;re #{data.leaderboardRank} on this season&rsquo;s
+                Coins for a Cause leaderboard —{" "}
+                {fundMoney(data.leaderboardSeasonTotalCents)} raised this
+                season. Keep sharing your link!
+              </p>
             )}
           </section>
 
