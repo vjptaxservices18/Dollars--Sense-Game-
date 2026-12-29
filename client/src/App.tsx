@@ -3367,11 +3367,18 @@ function FundraiserSection({
           </fieldset>
           <label className={labelCls}>
             {payoutMethod === "check"
-              ? "Mailing address for the check"
+              ? "Mailing address"
               : payoutMethod === "zelle"
-                ? "Zelle email or phone (business account)"
-                : "Business bank name + last 4 of the account"}
+                ? "Zelle email or phone"
+                : "Bank account — last 4 digits only"}
             <input className={inputCls} value={payoutDetail} onChange={(e) => setPayoutDetail(e.target.value)} maxLength={300} aria-label="Payout details" />
+            <span className="text-xs font-normal text-[var(--dim)]">
+              {payoutMethod === "check"
+                ? "The mailing address for the check."
+                : payoutMethod === "zelle"
+                  ? "The email or phone number enrolled in Zelle."
+                  : "Last 4 digits of the account only — we'll collect full payout details by phone when your fundraiser ends."}
+            </span>
           </label>
           <label className="flex items-start gap-2 text-sm text-[var(--dim)]">
             <input
