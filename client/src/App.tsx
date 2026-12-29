@@ -2447,15 +2447,19 @@ function VaultShortfall({
 function VaultFold({
   title,
   hint,
+  id,
+  defaultOpen = false,
   children,
 }: {
   title: string;
   hint?: string;
+  id?: string;
+  defaultOpen?: boolean;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
+    <section id={id} className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -3046,7 +3050,15 @@ function FundFaq() {
 // The Vault section: purpose, the 10-players earnings breakdown,
 // how it works, pass-it-on, the instructions, the application
 // form, and the disclaimer — in Vonya's approved wording.
-function FundraiserSection({ playerKey }: { playerKey: string }) {
+function FundraiserSection({
+  playerKey,
+  startOpen = false,
+}: {
+  playerKey: string;
+  // True only on a ?apply deep-link arrival: the fold starts open
+  // and the page scrolls to it, landing on the application form.
+  startOpen?: boolean;
+}) {
   const [orgName, setOrgName] = useState("");
   const [orgType, setOrgType] = useState<"nonprofit" | "school" | "other">("nonprofit");
   const [ein, setEin] = useState("");
@@ -3094,15 +3106,35 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
     setError(STUCK_SAVE_MESSAGE);
   });
 
+  // ?apply arrivals: bring the opened fold into view once the
+  // Vault has rendered (go() scrolls to the top first, so wait a
+  // beat before scrolling to the section).
+  useEffect(() => {
+    if (!startOpen) return;
+    const t = setTimeout(() => {
+      document
+        .getElementById("coins-for-a-cause")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 450);
+    return () => clearTimeout(t);
+  }, [startOpen]);
+
   const inputCls =
     "mt-1 w-full rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[var(--text)]";
   const labelCls = "block text-sm font-semibold";
 
   return (
-    <VaultFold title="🤝 Coins for a Cause" hint="Raise money for your organization">
+    <VaultFold title="🤝 Coins for a Cause" hint="Raise money for your organization" id="coins-for-a-cause" defaultOpen={startOpen}>
       <p className="font-display text-xl font-black">Coins for a Cause</p>
       <p className="mt-0.5 text-sm font-semibold text-[var(--accent)]">
         The Dollars &amp; Sense Fundraiser by VJP Tax &amp; Financial Services
+      </p>
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        Know an organization that should run one? Send them straight to
+        the application:{" "}
+        <span className="font-semibold text-[var(--text)]">
+          play.vjptaxservices.com/?apply
+        </span>
       </p>
       <p className="font-display mt-4 text-base font-bold">Why this fundraiser exists</p>
       <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
@@ -4517,12 +4549,16 @@ function VaultView({
   playerKey,
   go,
   onInviteCode,
+  openFundraiser = false,
 }: {
   player: Player;
   shop: Shop;
   playerKey: string;
   go: (v: View) => void;
   onInviteCode: (code: string) => void;
+  // True only on a ?apply deep-link arrival: the Coins for a Cause
+  // fold starts open, on the application form.
+  openFundraiser?: boolean;
 }) {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
@@ -4998,7 +5034,7 @@ function VaultView({
 
       <FriendsSection player={player} playerKey={playerKey} onInviteCode={onInviteCode} />
 
-      <FundraiserSection playerKey={playerKey} />
+      <FundraiserSection playerKey={playerKey} startOpen={openFundraiser} />
 
       <GoogleReviewLine />
 
@@ -5642,18 +5678,33 @@ export function App() {
   const [fundLinkArrival] = useState(() => {
     try {
       const q = new URLSearchParams(window.location.search);
+      const apply = q.has("apply");
+      if (apply) {
+        // Clean ?apply off the URL right away (same pattern as the
+        // captures below) — and never save it anywhere, so a later
+        // plain visit can't re-trigger the deep link.
+        const url = new URL(window.location.href);
+        url.searchParams.delete("apply");
+        window.history.replaceState(null, "", url.toString());
+      }
       return {
         fund: q.get("fund"),
         gift: q.get("gift"),
         org: q.get("org"),
+        apply,
       };
     } catch {
-      return { fund: null, gift: null, org: null };
+      return { fund: null, gift: null, org: null, apply: false };
     }
   });
   const arrivedViaFundLink = Boolean(
     fundLinkArrival.fund || fundLinkArrival.gift || fundLinkArrival.org,
   );
+  // ?apply (Dec 29, 2026): the outreach deep link
+  // (play.vjptaxservices.com/?apply) — an organization following it
+  // lands straight on the Coins for a Cause application form in
+  // the Vault, no cover tap. Keys off the URL on this load only.
+  const arrivedViaApply = fundLinkArrival.apply;
   const [fundSlug] = useState<string | null>(() =>
     captureFundParam("fund", FUND_SLUG_STORAGE),
   );
@@ -5710,7 +5761,9 @@ export function App() {
   // Once the cover is down, the routing effect below sends the app
   // to the fundraiser page / org dashboard, and the gift card host
   // renders on its own — all unchanged.
-  const [splashOpen, setSplashOpen] = useState(() => !arrivedViaFundLink);
+  const [splashOpen, setSplashOpen] = useState(
+    () => !(arrivedViaFundLink || arrivedViaApply),
+  );
   const [view, setView] = useState<View>("home");
   // Brain Gym "Play Again": every Brain Gym play view is keyed by
   // this session counter; a result screen's Play Again button raises
@@ -5878,6 +5931,17 @@ export function App() {
     fundRoutedRef.current = target;
     go(fundOrgToken ? "orgdash" : "fundraiser");
   }, [splashOpen, fundSlug, fundOrgToken, go]);
+
+  // Landing on the ?apply outreach link routes the app to the
+  // Vault once the cover is down (it starts down for these
+  // arrivals); the Vault opens the Coins for a Cause fold there
+  // (see VaultView's openFundraiser prop). Runs once per load.
+  const applyRoutedRef = useRef(false);
+  useEffect(() => {
+    if (splashOpen || !arrivedViaApply || applyRoutedRef.current) return;
+    applyRoutedRef.current = true;
+    go("vault");
+  }, [splashOpen, arrivedViaApply, go]);
 
   const player = state.data?.player;
   const shop = state.data?.shop;
@@ -6090,6 +6154,7 @@ export function App() {
                 playerKey={playerKey}
                 go={go}
                 onInviteCode={takeInviteCode}
+                openFundraiser={arrivedViaApply}
               />
             )}
             {view === "play-level1" && (
