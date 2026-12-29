@@ -2890,6 +2890,22 @@ function CoinsDeviceNote({ className = "" }: { className?: string }) {
   );
 }
 
+// Paid-but-no-coins help line (Vonya, Dec 29, 2026): coins arrive
+// when Stripe confirms the payment, which can take a few minutes;
+// a buyer whose coins are still missing after an hour is pointed
+// to VJP with their Stripe receipt. Shown in the Coin Shop and on
+// the fundraiser org page, beside the buy controls.
+const PAID_NO_COINS_NOTE =
+  "Paid but no coins? They arrive when Stripe confirms — usually within a few minutes. Still missing after an hour? Email info@vjptaxservices.com with your Stripe receipt.";
+
+function PaidNoCoinsNote({ className = "" }: { className?: string }) {
+  return (
+    <p className={`leading-relaxed text-[var(--dim)] ${className}`}>
+      {PAID_NO_COINS_NOTE}
+    </p>
+  );
+}
+
 function FundLegitLine({ className = "" }: { className?: string }) {
   return (
     <p className={`text-sm leading-relaxed text-[var(--dim)] ${className}`}>
@@ -3606,6 +3622,7 @@ function FundraiserOrgPage({
                 (gift coins wait on the gift link for your friend).
               </p>
               <CoinsDeviceNote className="mt-2 text-xs" />
+              <PaidNoCoinsNote className="mt-2 text-xs" />
             </section>
           )}
 
@@ -28910,6 +28927,7 @@ function ShopView({
           🔞 Coin pack purchases are for adults 18 or older only.
         </p>
         <CoinsDeviceNote className="mt-1 text-sm" />
+        <PaidNoCoinsNote className="mt-1 text-sm" />
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           {shop.coinPacks.map((pack) => (
             <div
