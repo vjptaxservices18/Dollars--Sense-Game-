@@ -531,6 +531,11 @@ export const fundraiserApplications = sqliteTable("fundraiser_applications", {
   payoutMethod: text("payout_method").notNull(), // "bank" | "check" | "zelle"
   payoutDetail: text("payout_detail"),
   agreesTerms: integer("agrees_terms").notNull().default(0),
+  // 1 once Vonya has the org's completed Form W-9 on file. This
+  // fundraiser pays out real money, so the payout is released only
+  // once the W-9 is in — she flips this in the admin panel when the
+  // signed form arrives (the welcome email asks the org for it).
+  w9OnFile: integer("w9_on_file").notNull().default(0),
   status: text("status").notNull().default("pending"),
   slug: text("slug").unique(),
   dashboardToken: text("dashboard_token").unique(),

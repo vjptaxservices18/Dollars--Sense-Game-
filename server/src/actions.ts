@@ -5177,7 +5177,7 @@ export const Actions = {
 
   getFundraiserAdmin: defineAction({
     description:
-      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted) and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
+      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted), whether each approved org's Form W-9 is on file (the payout-readiness flag), and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
     request: z.object({ adminCode: z.string().min(1).max(64) }),
     response: z.object({
       ok: z.boolean(),
@@ -5193,6 +5193,7 @@ export const Actions = {
           phone: z.string().nullable(),
           payoutMethod: z.string(),
           payoutDetail: z.string().nullable(),
+          w9OnFile: z.boolean(),
           status: z.string(),
           slug: z.string().nullable(),
           dashboardToken: z.string().nullable(),
@@ -5243,6 +5244,7 @@ export const Actions = {
           phone: a.phone,
           payoutMethod: a.payoutMethod,
           payoutDetail: a.payoutDetail,
+          w9OnFile: a.w9OnFile === 1,
           status: fundraiserOrgStatus(a, Date.now()),
           slug: a.slug,
           dashboardToken: a.dashboardToken,
@@ -5352,6 +5354,42 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { ok: true, slug, dashboardToken, error: null, emailConfigured: configured, emailSent };
+    },
+  }),
+
+  setFundraiserW9OnFile: defineAction({
+    description:
+      "Owner-only: records whether an approved organization's completed Form W-9 is on file with VJP. This fundraiser pays out real money, and the payout is released only once the W-9 is in — Vonya flips this in the admin panel when the signed form arrives (the welcome email asks the org to send it to info@vjptaxservices.com). Requires the admin code.",
+    request: z.object({
+      adminCode: z.string().min(1).max(64),
+      applicationId: z.number().int().positive(),
+      w9OnFile: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      w9OnFile: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (!(await fundraiserAdminOk(db, args.adminCode))) {
+        return { ok: false, w9OnFile: false, error: "That admin code didn't match." };
+      }
+      const rows = await db
+        .select()
+        .from(schema.fundraiserApplications)
+        .where(eq(schema.fundraiserApplications.id, args.applicationId))
+        .limit(1);
+      const app = rows[0];
+      if (!app) {
+        return { ok: false, w9OnFile: false, error: "That application wasn't found." };
+      }
+      await db
+        .update(schema.fundraiserApplications)
+        .set({ w9OnFile: args.w9OnFile ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.fundraiserApplications.id, app.id));
+      ctx.invalidateQueries();
+      return { ok: true, w9OnFile: args.w9OnFile, error: null };
     },
   }),
 
@@ -5569,7 +5607,7 @@ export const Actions = {
 
   getFundraiserDashboard: defineAction({
     description:
-      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give donations, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days by the method the org chose.",
+      "An organization's private fundraiser dashboard, opened by its unguessable token link (no password). Shows live totals — players joined through their link, purchases by pack, Just Give donations, total raised, the organization's 50% earnings, pass-it-on shares, days left in the 10-day window — plus the recent supporter names and messages. After the window ends it reports the end-of-fundraiser summary: payout within 5–7 business days after the fundraiser ends and the org's W-9 is on file (counted from the W-9's arrival when that comes later), by the method the org chose. It also reports whether the org's Form W-9 is on file, so the dashboard can note that the payout goes out once the W-9 is in.",
     request: z.object({ token: z.string().min(8).max(80) }),
     response: z.object({
       found: z.boolean(),
@@ -5581,6 +5619,7 @@ export const Actions = {
       activatedAt: z.string().nullable(),
       expiresAt: z.string().nullable(),
       payoutMethod: z.string().nullable(),
+      w9OnFile: z.boolean(),
       playersJoined: z.number(),
       shares: z.number(),
       purchaseCount: z.number(),
@@ -5620,6 +5659,7 @@ export const Actions = {
         activatedAt: null,
         expiresAt: null,
         payoutMethod: null,
+        w9OnFile: false,
         playersJoined: 0,
         shares: 0,
         purchaseCount: 0,
@@ -5650,6 +5690,7 @@ export const Actions = {
         expiresAt:
           org.expiresAt != null ? new Date(org.expiresAt).toISOString() : null,
         payoutMethod: org.payoutMethod,
+        w9OnFile: org.w9OnFile === 1,
         playersJoined: totals.playersJoined,
         shares: totals.shares,
         purchaseCount: totals.purchaseCount,

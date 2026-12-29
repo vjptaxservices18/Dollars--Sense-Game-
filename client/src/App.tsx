@@ -2810,7 +2810,7 @@ function FriendsSection({
 // ---------------------------------------------------------------------------
 
 const FUND_DISCLAIMER =
-  "Disclaimer: Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid 5–7 business days after your fundraiser ends, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
+  "Disclaimer: Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” donations made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
 
 const fundMoney = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -2982,17 +2982,22 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
       </p>
       <ul className="mt-1 list-disc flex-col gap-1 pl-5 text-sm text-[var(--dim)]">
         <li>Your special link is active for <strong className="text-[var(--text)]">10 days</strong>. When it expires, your fundraiser is over.</li>
-        <li>Your funds are paid out <strong className="text-[var(--text)]">within 5–7 business days</strong> after your fundraiser ends, the way you chose on your application: transfer to the bank account on file, a check by mail, or Zelle.</li>
+        <li>Your funds are paid out <strong className="text-[var(--text)]">within 5–7 business days</strong> after your fundraiser has ended <strong className="text-[var(--text)]">and your W-9 is on file</strong>, the way you chose on your application: transfer to the bank account on file, a check by mail, or Zelle.</li>
         <li><strong className="text-[var(--text)]">Business accounts only</strong> — no personal accounts accepted. The name on the account must match your organization.</li>
+        <li><strong className="text-[var(--text)]">Real money means one tax form:</strong> this fundraiser pays out real money, so if your organization is approved, a completed <strong className="text-[var(--text)]">Form W-9</strong> is required — your payout is released only once your W-9 is on file with us. If your W-9 arrives after your fundraiser ends, the 5–7 business days count from when we receive it. (Your approval email includes the link to the official IRS form.)</li>
       </ul>
 
       <p className="font-display mt-4 text-base font-bold">Apply for a fundraiser</p>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Once submitted, please allow <strong className="text-[var(--text)]">2–5 business days</strong> for approval.
+      </p>
       {sent ? (
         <div className="mt-2 rounded-2xl border border-[var(--mint)] bg-[var(--mint)]/10 p-4" role="status">
           <p className="font-semibold text-[var(--text)]">
             🎉 Application received! We&rsquo;ll review it and email your
-            organization at the address you gave us. Once approved, your
-            special link starts its 10 days.
+            organization at the address you gave us. Once submitted, please
+            allow 2–5 business days for approval. Once approved, your special
+            link starts its 10 days.
           </p>
         </div>
       ) : (
@@ -3077,9 +3082,14 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
             />
             <span>
               I agree: our fundraiser link is active for 10 days; we earn 50% of
-              purchases and donations through it; funds are paid 5–7 business
-              days after it ends by the method above, to a business account in
-              our organization&rsquo;s name.
+              purchases and donations through it; funds are paid within 5–7
+              business days after it ends and our W-9 is on file, by the method
+              above, to a business account in our organization&rsquo;s name. We
+              understand this fundraiser pays out real money, and that if
+              we&rsquo;re approved we&rsquo;ll complete a Form W-9 — our
+              payout is released once it&rsquo;s on file, and if it arrives
+              after the fundraiser ends, the 5–7 business days count from when
+              it&rsquo;s received.
             </span>
           </label>
           {error && (
@@ -3471,10 +3481,29 @@ function FundraiserDashboardPage({
               <div className="mt-3 rounded-2xl border border-[var(--mint)] bg-[var(--mint)]/10 p-4" role="status">
                 <p className="font-display text-lg font-black">Your fundraiser is over 🎉</p>
                 <p className="mt-1 text-sm font-semibold text-[var(--text)]">
-                  Your payout of {fundMoney(data.earningsCents)} is on its way
-                  within 5–7 business days, by {payoutLabel}. Thank you for
-                  spreading financial literacy with us!
+                  {data.w9OnFile ? (
+                    <>
+                      Your payout of {fundMoney(data.earningsCents)} is on its
+                      way within 5–7 business days, by {payoutLabel}. Thank you
+                      for spreading financial literacy with us!
+                    </>
+                  ) : (
+                    <>
+                      Your payout of {fundMoney(data.earningsCents)} will go
+                      out within 5–7 business days once your W-9 is on file,
+                      by {payoutLabel}. Thank you for spreading financial
+                      literacy with us!
+                    </>
+                  )}
                 </p>
+                {!data.w9OnFile && (
+                  <p className="mt-2 text-sm text-[var(--text)]">
+                    📄 One thing we still need: your completed Form W-9. The
+                    5–7 business days count from when we receive it — your
+                    welcome email has the link to the official IRS form and
+                    where to send it.
+                  </p>
+                )}
               </div>
             )}
           </section>
@@ -3757,6 +3786,22 @@ function FundraiserAdmin() {
     onError: (e) =>
       setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
   });
+  const w9 = useMutation({
+    mutationFn: async (args: { id: number; w9OnFile: boolean }) =>
+      await api.setFundraiserW9OnFile({
+        adminCode: code,
+        applicationId: args.id,
+        w9OnFile: args.w9OnFile,
+      }),
+    onSuccess: (res) => {
+      if (!res.ok) {
+        setNote(res.error ?? "That didn't go through.");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["fundraiser-admin", code] });
+    },
+    onError: (e) =>
+      setNote(e instanceof Error ? e.message : "That didn't go through — please try again."),
+  });
   const copyText = (text: string, id: string) => {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(
@@ -3775,7 +3820,9 @@ function FundraiserAdmin() {
         Approve an organization and its special link goes live for 10 days.
         When email is set up, the organization is emailed its links
         automatically — and again with its final summary when the fundraiser
-        ends. This view is protected by the admin code in the settings above
+        ends. The welcome email asks the organization for its completed Form
+        W-9; when the signed form arrives, check “W-9 on file” on their card —
+        the payout only goes out once it&rsquo;s in. This view is protected by the admin code in the settings above
         (the “Fundraiser admin code” field) — set one there first if you
         haven&rsquo;t.
       </p>
@@ -3901,6 +3948,23 @@ function FundraiserAdmin() {
                       </p>
                     )}
                   </div>
+                )}
+                {a.slug && (
+                  <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                    <input
+                      type="checkbox"
+                      checked={a.w9OnFile}
+                      disabled={w9.isPending}
+                      onChange={(e) => w9.mutate({ id: a.id, w9OnFile: e.target.checked })}
+                      aria-label={`W-9 on file for ${a.orgName}`}
+                    />
+                    📄 W-9 on file
+                    <span className="font-normal text-[var(--dim)]">
+                      {a.w9OnFile
+                        ? "— payout is ready to go out"
+                        : "— payout waits until it's in"}
+                    </span>
+                  </label>
                 )}
                 {a.emails.length > 0 && (
                   <div className="mt-2 flex flex-col gap-0.5 text-sm text-[var(--dim)]">

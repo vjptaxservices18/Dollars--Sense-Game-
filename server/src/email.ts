@@ -2,7 +2,10 @@
 // organization's links to go out by themselves: "Less manual for
 // me." Two emails exist:
 //   * "welcome" — sent the moment she approves an application, with
-//     the org's fundraiser link and private dashboard link.
+//     the org's fundraiser link and private dashboard link, plus the
+//     W-9 step (real money: payout waits until a completed Form W-9
+//     is on file — the email links the official IRS form and asks
+//     the org to email it back to info@vjptaxservices.com).
 //   * "ended" — sent once when the org's 10 days run out, with the
 //     final summary and payout timing.
 //
@@ -284,8 +287,14 @@ export async function sendFundraiserWelcomeEmail(
       "How it works:",
       `• Your link is active for 10 days: ${niceDate(org.activatedAt)} through ${niceDate(org.expiresAt)}.`,
       "• You earn 50% of every coin purchase and “Just Give” donation made through your link.",
-      `• When your fundraiser ends, your payout goes out within 5–7 business days by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application.`,
+      `• Once your fundraiser has ended and your W-9 is on file (the next step below), your payout goes out within 5–7 business days by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application.`,
       "• One reminder: payout accounts must be business accounts in your organization's name — personal accounts can't be accepted.",
+    ].join("\n"),
+    [
+      "One form we need from you — the W-9 📄:",
+      "This fundraiser pays out real money, so before we can release your payout, we need a completed Form W-9 for your organization on file. You can download the official form from the IRS here:",
+      "https://www.irs.gov/pub/irs-pdf/fw9.pdf",
+      "Please fill it in, sign it, and email it back to us at info@vjptaxservices.com. Your payout is released within 5–7 business days after your fundraiser has ended and your W-9 is on file — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when we receive it.",
     ].join("\n"),
     "A good first step: send your link to at least 10 people, and ask every player to pass it on to 10 more. Every purchase teaches real money skills and helps fund free financial-literacy workshops in our community.",
     "One important note — please share the right way: share your link with people you know who support your community (your members, families, friends, and supporters). Please don't send it to strangers — messaging people you don't know can run into privacy and anti-spam laws. Text and email are fine, as long as you have the recipients' permission first.",
@@ -314,7 +323,12 @@ export async function sendFundraiserEndedEmail(
       `• Purchases and donations: ${totals.purchaseCount}`,
       `• Players who joined through your link: ${totals.playersJoined}`,
     ].join("\n"),
-    `Your payout of ${money(totals.earningsCents)} will be on its way within 5–7 business days by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application. One reminder: payout accounts must be business accounts in your organization's name.`,
+    org.w9OnFile === 1
+      ? `Your payout of ${money(totals.earningsCents)} will be on its way within 5–7 business days by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application. Your W-9 is already on file, so nothing is holding it up. One reminder: payout accounts must be business accounts in your organization's name.`
+      : [
+          `Your payout of ${money(totals.earningsCents)} will be on its way within 5–7 business days once your W-9 is on file, by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application. The 5–7 business days count from when we receive your W-9.`,
+          "If you haven't sent it yet: download the official IRS Form W-9 here — https://www.irs.gov/pub/irs-pdf/fw9.pdf — fill it in, sign it, and email it back to us at info@vjptaxservices.com. One reminder: payout accounts must be business accounts in your organization's name.",
+        ].join("\n"),
     ...(dashboardUrl
       ? [`You can see the full breakdown any time on your dashboard:\n${dashboardUrl}`]
       : []),
