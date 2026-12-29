@@ -5574,6 +5574,26 @@ export function App() {
       return null;
     }
   };
+  // Did a fundraiser param arrive in the URL on THIS load? Snapshot
+  // the query string BEFORE the captures below clean it. The captures
+  // also return values saved from earlier visits — those must NOT
+  // skip the cover (a plain revisit is a normal visit), so the
+  // cover-skip decision uses only this arrival snapshot.
+  const [fundLinkArrival] = useState(() => {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      return {
+        fund: q.get("fund"),
+        gift: q.get("gift"),
+        org: q.get("org"),
+      };
+    } catch {
+      return { fund: null, gift: null, org: null };
+    }
+  });
+  const arrivedViaFundLink = Boolean(
+    fundLinkArrival.fund || fundLinkArrival.gift || fundLinkArrival.org,
+  );
   const [fundSlug] = useState<string | null>(() =>
     captureFundParam("fund", FUND_SLUG_STORAGE),
   );
@@ -5621,7 +5641,16 @@ export function App() {
       cancelled = true;
     };
   }, [playerKey]);
-  const [splashOpen, setSplashOpen] = useState(true);
+  // Fundraiser arrivals (Dec 29, 2026, Vonya): a visitor who just
+  // tapped an organization's fundraiser link, a gift link, or an org
+  // dashboard link lands DIRECTLY on that content — no cover tap.
+  // The skip keys off the param being in the URL on this load (see
+  // fundLinkArrival above), never off a value saved from an earlier
+  // visit, so ordinary visits still open on the cover as always.
+  // Once the cover is down, the routing effect below sends the app
+  // to the fundraiser page / org dashboard, and the gift card host
+  // renders on its own — all unchanged.
+  const [splashOpen, setSplashOpen] = useState(() => !arrivedViaFundLink);
   const [view, setView] = useState<View>("home");
   // Brain Gym "Play Again": every Brain Gym play view is keyed by
   // this session counter; a result screen's Play Again button raises
