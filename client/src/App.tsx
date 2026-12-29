@@ -2819,7 +2819,7 @@ function FriendsSection({
 // ---------------------------------------------------------------------------
 
 const FUND_DISCLAIMER =
-  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Sole proprietors are not eligible, and organizations with annual revenue over $1,000,000 are not eligible. Each fundraiser runs a full 10 days. Extensions aren't offered — when the 10 days end, the fundraiser closes. An organization may run up to 2 fundraisers per calendar year, at least 3 months apart. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” contributions made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
+  "Disclaimer: Fundraisers are open to nonprofits, schools, and organizations that have been in service for at least 3 years. Sole proprietors are not eligible, and organizations with annual revenue over $1,000,000 are not eligible (schools and school districts are exempt from the revenue limit). Each fundraiser runs a full 10 days. Extensions aren't offered — when the 10 days end, the fundraiser closes. An organization may run up to 2 fundraisers per calendar year, at least 3 months apart. Earnings shown are examples only and are not a guarantee of what your organization will earn. Your organization earns 50% of eligible coin purchases and “Just Give” contributions made through your special link while it is active (10 days). Funds are paid within 5–7 business days after your fundraiser has ended and your W-9 is on file, by the method selected on your application. Payout accounts must be business accounts in the organization's name; personal accounts are not accepted. This fundraiser pays out real money: if your organization is approved, a completed Form W-9 is required, and your payout is released only once the W-9 is on file with VJP Tax & Financial Services — if your W-9 arrives after your fundraiser ends, the 5–7 business days count from when it is received. VJP Tax & Financial Services may decline an application or end a fundraiser at any time. This program is a fundraiser for community financial literacy and is not tax or financial advice.";
 
 const fundMoney = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -2943,7 +2943,7 @@ function FundFaq() {
       items: [
         [
           "Who can apply?",
-          <>Nonprofits, schools, and community organizations that have been in service for at least 3 years and have annual revenue of $1,000,000 or less. Applying is free.<br /><br /><strong>Not eligible:</strong> individuals, sole proprietors, for-profit businesses, organizations in service less than 3 years, and organizations with revenue over $1,000,000.</>,
+          <>Nonprofits, schools, and community organizations that have been in service for at least 3 years and have annual revenue of $1,000,000 or less — schools and school districts are exempt from the revenue limit. Applying is free.<br /><br /><strong>Not eligible:</strong> individuals, sole proprietors, for-profit businesses, organizations in service less than 3 years, and organizations with revenue over $1,000,000 (other than schools and school districts).</>,
         ],
         [
           "How long until we’re approved?",
@@ -3415,11 +3415,12 @@ function FundraiserSection({
               className="mt-0.5"
               checked={eligibility}
               onChange={(e) => setEligibility(e.target.checked)}
-              aria-label="We are not a sole proprietorship, and our organization's annual revenue is $1,000,000 or less"
+              aria-label="We are not a sole proprietorship, and our organization's annual revenue is $1,000,000 or less, or we are a school or school district"
             />
             <span>
               We are not a sole proprietorship, and our organization&rsquo;s
-              annual revenue is $1,000,000 or less.
+              annual revenue is $1,000,000 or less — or we are a school or
+              school district (exempt from the revenue limit).
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm text-[var(--dim)]">

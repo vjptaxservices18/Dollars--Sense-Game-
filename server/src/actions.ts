@@ -5583,7 +5583,7 @@ export const Actions = {
 
   submitFundraiserApplication: defineAction({
     description:
-      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals — and the organization must have been in service for at least 3 years (Vonya, Dec 29, 2026): the applicant confirms that with a required checkbox, and a submission without the confirmation is refused. The organization's EIN is required (Vonya, Dec 29, 2026) — needed for approval and payout — and sole proprietorships and organizations with annual revenue over $1,000,000 are not eligible: the applicant confirms both exclusions with a second required checkbox, enforced and stored the same way. Round limits (Vonya, Dec 29, 2026): each fundraiser runs a full 10 days with no extensions, and an organization may run at most 2 fundraisers per calendar year, at least 3 months apart — a submission that would break either rule is refused with the reason (and, for the gap, the earliest date a new round can start). The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
+      "Submits a fundraiser application from the Vault's Fundraiser section. Organizations only — nonprofits, schools, and community organizations, never individuals — and the organization must have been in service for at least 3 years (Vonya, Dec 29, 2026): the applicant confirms that with a required checkbox, and a submission without the confirmation is refused. The organization's EIN is required (Vonya, Dec 29, 2026) — needed for approval and payout — and sole proprietorships and organizations with annual revenue over $1,000,000 are not eligible — except that schools and school districts are exempt from the revenue limit (Vonya, Dec 29, 2026): the applicant confirms the exclusions with a second required checkbox, enforced and stored the same way. Round limits (Vonya, Dec 29, 2026): each fundraiser runs a full 10 days with no extensions, and an organization may run at most 2 fundraisers per calendar year, at least 3 months apart — a submission that would break either rule is refused with the reason (and, for the gap, the earliest date a new round can start). The application waits as 'pending' until Vonya approves or declines it in the fundraiser admin view; nothing about it is public and no link exists until approval.",
     request: z.object({
       playerKey: z.string().min(8).max(64),
       orgName: z.string().trim().min(2).max(120),
@@ -5626,7 +5626,7 @@ export const Actions = {
         return {
           ok: false,
           error:
-            "Fundraisers are not open to sole proprietorships or to organizations with annual revenue over $1,000,000 — please check the box confirming your organization qualifies.",
+            "Fundraisers are not open to sole proprietorships or to organizations with annual revenue over $1,000,000 (schools and school districts are exempt from the revenue limit) — please check the box confirming your organization qualifies.",
         };
       }
       if (!args.agreesTerms) {

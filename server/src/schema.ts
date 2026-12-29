@@ -538,7 +538,7 @@ export const fundraiserApplications = sqliteTable("fundraiser_applications", {
   confirmsThreeYears: integer("confirms_three_years").notNull().default(0),
   // 1 when the applicant confirmed the eligibility exclusions
   // (Vonya, Dec 29, 2026): the organization is not a sole
-  // proprietorship, and its annual revenue is $1,000,000 or less.
+  // proprietorship, and its annual revenue is $1,000,000 or less (schools and school districts exempt from the revenue limit).
   // The submit action refuses the application without this
   // confirmation.
   confirmsEligibility: integer("confirms_eligibility").notNull().default(0),
