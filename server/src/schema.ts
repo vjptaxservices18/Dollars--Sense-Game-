@@ -631,6 +631,32 @@ export const fundraiserGifts = sqliteTable("fundraiser_gifts", {
   claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
 });
 
+// One row per automated fundraiser email the game has tried to
+// send: kind "welcome" (on approval, with the org's links) or
+// "ended" (the closing summary when the 10 days run out). The
+// UNIQUE (org_id, kind) index is the exactly-once guard — the row
+// is claimed (status "sending") BEFORE the provider is called, so
+// the lazy checks, the periodic sweep, and a re-approval can never
+// send the same email twice. status ends "sent" or "failed" (with
+// the provider's error kept for the admin view); a failed row is
+// NOT retried automatically — Vonya sees it in the admin panel and
+// can send the links by hand. Rows only exist when email is
+// configured (EMAIL_API_KEY + EMAIL_FROM); with no configuration
+// nothing is recorded and nothing is sent.
+export const fundraiserEmails = sqliteTable("fundraiser_emails", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orgId: integer("org_id").notNull(),
+  kind: text("kind").notNull(), // "welcome" | "ended"
+  recipient: text("recipient").notNull(),
+  subject: text("subject").notNull(),
+  status: text("status").notNull().default("sending"), // "sending" | "sent" | "failed"
+  error: text("error"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  sentAt: integer("sent_at", { mode: "timestamp_ms" }),
+});
+
 // Owner-editable settings (Stripe payment links, pack prices). One row per
 // key; seeded with starter defaults on first read.
 export const settings = sqliteTable("settings", {

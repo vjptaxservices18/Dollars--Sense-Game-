@@ -1,0 +1,325 @@
+// Automated fundraiser email (Dec 28, 2026) — Vonya asked for the
+// organization's links to go out by themselves: "Less manual for
+// me." Two emails exist:
+//   * "welcome" — sent the moment she approves an application, with
+//     the org's fundraiser link and private dashboard link.
+//   * "ended" — sent once when the org's 10 days run out, with the
+//     final summary and payout timing.
+//
+// Sending goes through a transactional email HTTP API configured
+// PURELY by environment variables (Resend-compatible):
+//   EMAIL_API_KEY  the provider API key (required)
+//   EMAIL_FROM     the sender address, e.g. "hello@vjptaxservices.com"
+//                  (a full "Name <address>" value is used as-is)
+//   EMAIL_API_URL  optional — defaults to https://api.resend.com/emails
+//   EMAIL_FROM_NAME optional — defaults to "VJP Tax & Financial Services"
+//   PUBLIC_BASE_URL optional — the game's public address used to
+//                  build the links in the emails; defaults to
+//                  https://play.vjptaxservices.com
+//
+// With no key/from configured the feature is simply OFF: nothing is
+// sent, nothing is logged, and the game behaves exactly as it did
+// before (Vonya sends the links by hand from the admin panel).
+//
+// Every attempt is logged in fundraiser_emails. The UNIQUE
+// (org_id, kind) row is claimed BEFORE the provider is called, so
+// the welcome and ended emails each go out at most once per
+// fundraiser — no matter how many lazy checks or sweeps notice the
+// expiry. A failed send stays "failed" in the log for Vonya to see;
+// it is not retried automatically.
+
+import { eq } from "drizzle-orm";
+import type { Ctx } from "@hatch/space-sdk";
+import * as schema from "./schema";
+
+type Db = ReturnType<Ctx["db"]>;
+type FundraiserApplicationRow = typeof schema.fundraiserApplications.$inferSelect;
+
+export type FundraiserEmailKind = "welcome" | "ended";
+
+export interface FundraiserTotalsLike {
+  grossCents: number;
+  earningsCents: number;
+  purchaseCount: number;
+  playersJoined: number;
+}
+
+export interface FundraiserEmailOutcome {
+  /** True when EMAIL_API_KEY + EMAIL_FROM are both set. */
+  configured: boolean;
+  /** True when this call actually sent the email. */
+  sent: boolean;
+  /** True when a log row already existed (sent, failed, or in flight). */
+  alreadyLogged: boolean;
+}
+
+const NOT_CONFIGURED: FundraiserEmailOutcome = {
+  configured: false,
+  sent: false,
+  alreadyLogged: false,
+};
+
+// ---- Configuration ---------------------------------------------------------
+
+function emailApiKey(): string {
+  return (process.env.EMAIL_API_KEY ?? "").trim();
+}
+
+function emailFromRaw(): string {
+  return (process.env.EMAIL_FROM ?? "").trim();
+}
+
+export function emailConfigured(): boolean {
+  return emailApiKey().length > 0 && emailFromRaw().length > 0;
+}
+
+function emailApiUrl(): string {
+  return (process.env.EMAIL_API_URL ?? "").trim() || "https://api.resend.com/emails";
+}
+
+function emailFromHeader(): string {
+  const raw = emailFromRaw();
+  if (raw.includes("<")) return raw; // already "Name <address>"
+  const name = (process.env.EMAIL_FROM_NAME ?? "").trim() || "VJP Tax & Financial Services";
+  return `${name} <${raw}>`;
+}
+
+function publicBaseUrl(): string {
+  const raw = (process.env.PUBLIC_BASE_URL ?? "").trim() || "https://play.vjptaxservices.com";
+  return raw.replace(/\/+$/, "");
+}
+
+export function fundraiserLinks(org: FundraiserApplicationRow): {
+  fundUrl: string | null;
+  dashboardUrl: string | null;
+} {
+  const base = publicBaseUrl();
+  return {
+    fundUrl: org.slug ? `${base}/?fund=${org.slug}` : null,
+    dashboardUrl: org.dashboardToken ? `${base}/?org=${org.dashboardToken}` : null,
+  };
+}
+
+// ---- Provider call ---------------------------------------------------------
+
+async function postEmail(args: {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ ok: boolean; error: string | null }> {
+  try {
+    const res = await fetch(emailApiUrl(), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${emailApiKey()}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        from: emailFromHeader(),
+        to: [args.to],
+        subject: args.subject,
+        text: args.text,
+        html: args.html,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) return { ok: true, error: null };
+    const body = (await res.text().catch(() => "")).slice(0, 300);
+    return { ok: false, error: `Email provider answered ${res.status}${body ? `: ${body}` : ""}` };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message.slice(0, 300) : "Email provider unreachable.",
+    };
+  }
+}
+
+// ---- Log -------------------------------------------------------------------
+
+export type FundraiserEmailLogRow = typeof schema.fundraiserEmails.$inferSelect;
+
+export async function getFundraiserEmailLog(
+  db: Db,
+  orgId: number,
+  kind: FundraiserEmailKind,
+): Promise<FundraiserEmailLogRow | null> {
+  const rows = await db
+    .select()
+    .from(schema.fundraiserEmails)
+    .where(eq(schema.fundraiserEmails.orgId, orgId));
+  return rows.find((r) => r.kind === kind) ?? null;
+}
+
+export async function listFundraiserEmails(
+  db: Db,
+  orgId: number,
+): Promise<FundraiserEmailLogRow[]> {
+  return db
+    .select()
+    .from(schema.fundraiserEmails)
+    .where(eq(schema.fundraiserEmails.orgId, orgId));
+}
+
+// Claims the (org, kind) slot, sends, and records the outcome.
+// The claim insert runs first; if a row already exists the email
+// is never sent again.
+async function claimAndSend(
+  db: Db,
+  org: FundraiserApplicationRow,
+  kind: FundraiserEmailKind,
+  subject: string,
+  text: string,
+  html: string,
+): Promise<FundraiserEmailOutcome> {
+  if (!emailConfigured()) return NOT_CONFIGURED;
+  const existing = await getFundraiserEmailLog(db, org.id, kind);
+  if (existing) return { configured: true, sent: false, alreadyLogged: true };
+  try {
+    await db.insert(schema.fundraiserEmails).values({
+      orgId: org.id,
+      kind,
+      recipient: org.email,
+      subject,
+      status: "sending",
+    });
+  } catch {
+    // The UNIQUE (org_id, kind) index stopped a racing duplicate.
+    return { configured: true, sent: false, alreadyLogged: true };
+  }
+  const result = await postEmail({ to: org.email, subject, text, html });
+  const rows = await db
+    .select()
+    .from(schema.fundraiserEmails)
+    .where(eq(schema.fundraiserEmails.orgId, org.id));
+  const row = rows.find((r) => r.kind === kind);
+  if (row) {
+    await db
+      .update(schema.fundraiserEmails)
+      .set({
+        status: result.ok ? "sent" : "failed",
+        error: result.ok ? null : result.error,
+        sentAt: result.ok ? new Date() : null,
+      })
+      .where(eq(schema.fundraiserEmails.id, row.id));
+  }
+  if (!result.ok) {
+    console.error(`[fundraiser-email] ${kind} email to ${org.email} failed: ${result.error}`);
+  }
+  return { configured: true, sent: result.ok, alreadyLogged: false };
+}
+
+// ---- Copy ------------------------------------------------------------------
+
+function money(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
+function niceDate(ms: number | null): string {
+  if (ms == null) return "";
+  return new Date(ms).toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "America/Los_Angeles",
+  });
+}
+
+function payoutMethodLabel(method: string): string {
+  if (method === "bank") return "bank transfer to the business account you gave us";
+  if (method === "zelle") return "Zelle to the business account you gave us";
+  return "a check by mail";
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// A plain, friendly HTML twin of the text body: paragraphs and
+// links, nothing fancy — it just needs to read well in any inbox.
+function htmlFromParagraphs(paragraphs: string[]): string {
+  const body = paragraphs
+    .map((p) => {
+      const withLinks = escapeHtml(p).replace(
+        /(https:\/\/[^\s<]+)/g,
+        '<a href="$1">$1</a>',
+      );
+      return `<p style="margin:0 0 14px;line-height:1.55;">${withLinks.replace(/\n/g, "<br>")}</p>`;
+    })
+    .join("\n");
+  return `<div style="font-family:Georgia,'Times New Roman',serif;color:#1c2430;font-size:16px;max-width:560px;">${body}</div>`;
+}
+
+const SIGN_OFF = [
+  "With gratitude,",
+  "Vonya McCoy",
+  "VJP Tax & Financial Services",
+  "“Stress Less. Live More.”",
+  "Long Beach, CA · 562-249-8046",
+].join("\n");
+
+// ---- The two emails --------------------------------------------------------
+
+export async function sendFundraiserWelcomeEmail(
+  db: Db,
+  org: FundraiserApplicationRow,
+): Promise<FundraiserEmailOutcome> {
+  if (!emailConfigured()) return NOT_CONFIGURED;
+  const { fundUrl, dashboardUrl } = fundraiserLinks(org);
+  if (!fundUrl || !dashboardUrl) {
+    return { configured: true, sent: false, alreadyLogged: false };
+  }
+  const subject = `Welcome to your Dollars & Sense fundraiser, ${org.orgName}! 🎉`;
+  const paragraphs = [
+    `Hi ${org.contactName},`,
+    `Wonderful news — ${org.orgName} is approved! Your Dollars & Sense fundraiser is live, starting today. 🎉`,
+    `🎮 Your fundraiser link — share this everywhere:\n${fundUrl}`,
+    `📊 Your private dashboard — watch your totals grow any time:\n${dashboardUrl}`,
+    [
+      "How it works:",
+      `• Your link is active for 10 days: ${niceDate(org.activatedAt)} through ${niceDate(org.expiresAt)}.`,
+      "• You earn 50% of every coin purchase and “Just Give” donation made through your link.",
+      `• When your fundraiser ends, your payout goes out within 5–7 business days by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application.`,
+      "• One reminder: payout accounts must be business accounts in your organization's name — personal accounts can't be accepted.",
+    ].join("\n"),
+    "A good first step: send your link to at least 10 people, and ask every player to pass it on to 10 more. Every purchase teaches real money skills and helps fund free financial-literacy workshops in our community.",
+    "One important note — please share the right way: share your link with people you know who support your community (your members, families, friends, and supporters). Please don't send it to strangers — messaging people you don't know can run into privacy and anti-spam laws. Text and email are fine, as long as you have the recipients' permission first.",
+    "Questions? Just reply to this email, or call us at 562-249-8046.",
+    "Thank you for helping your community learn money — the fun way.",
+    SIGN_OFF,
+  ];
+  return claimAndSend(db, org, "welcome", subject, paragraphs.join("\n\n"), htmlFromParagraphs(paragraphs));
+}
+
+export async function sendFundraiserEndedEmail(
+  db: Db,
+  org: FundraiserApplicationRow,
+  totals: FundraiserTotalsLike,
+): Promise<FundraiserEmailOutcome> {
+  if (!emailConfigured()) return NOT_CONFIGURED;
+  const { dashboardUrl } = fundraiserLinks(org);
+  const subject = `Your fundraiser has ended — here's your summary, ${org.orgName} 🎉`;
+  const paragraphs = [
+    `Hi ${org.contactName},`,
+    `Your 10-day Dollars & Sense fundraiser for ${org.orgName} has ended — thank you for running it with us! 🎉`,
+    [
+      "Your final summary:",
+      `• Total raised through your link: ${money(totals.grossCents)}`,
+      `• Your organization's share (50%): ${money(totals.earningsCents)}`,
+      `• Purchases and donations: ${totals.purchaseCount}`,
+      `• Players who joined through your link: ${totals.playersJoined}`,
+    ].join("\n"),
+    `Your payout of ${money(totals.earningsCents)} will be on its way within 5–7 business days by ${payoutMethodLabel(org.payoutMethod)} — the method you chose on your application. One reminder: payout accounts must be business accounts in your organization's name.`,
+    ...(dashboardUrl
+      ? [`You can see the full breakdown any time on your dashboard:\n${dashboardUrl}`]
+      : []),
+    "Thank you for helping your community build real money skills. We'd love to run another fundraiser with you any time — just reply to this email.",
+    SIGN_OFF,
+  ];
+  return claimAndSend(db, org, "ended", subject, paragraphs.join("\n\n"), htmlFromParagraphs(paragraphs));
+}

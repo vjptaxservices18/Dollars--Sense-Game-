@@ -9,6 +9,13 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import * as schema from "./schema";
+import {
+  emailConfigured,
+  getFundraiserEmailLog,
+  listFundraiserEmails,
+  sendFundraiserEndedEmail,
+  sendFundraiserWelcomeEmail,
+} from "./email";
 
 // ---- Shared catalog -------------------------------------------------------
 
@@ -829,6 +836,48 @@ async function fundraiserAdminOk(db: Db, adminCode: string): Promise<boolean> {
   const have = await ensureSettings(db);
   const saved = (have.get("fundraiser_admin_code") ?? "").trim();
   return saved.length > 0 && adminCode.trim() === saved;
+}
+
+// The closing email: when an approved org's 10 days are up, it gets
+// exactly one "fundraiser has ended" summary. Triggered lazily from
+// the org page / dashboard loads and by the periodic sweep in
+// index.ts. The cheap checks run first (ended? configured? already
+// logged?) so the common page load costs one small query; the
+// claim-before-send inside sendFundraiserEndedEmail makes it
+// exactly-once even if two triggers race.
+async function maybeSendFundraiserEndedEmail(
+  db: Db,
+  org: FundraiserApplicationRow,
+  nowMs: number,
+): Promise<void> {
+  try {
+    if (org.status !== "approved") return;
+    if (fundraiserOrgStatus(org, nowMs) !== "ended") return;
+    if (!emailConfigured()) return;
+    const existing = await getFundraiserEmailLog(db, org.id, "ended");
+    if (existing) return;
+    const totals = await getFundraiserTotals(db, org.id);
+    await sendFundraiserEndedEmail(db, org, totals);
+  } catch (err) {
+    console.error(`[fundraiser-email] ended-email check for org ${org.id} failed:`, err);
+  }
+}
+
+// The sweep the standalone server runs on a timer (index.ts):
+// every approved fundraiser whose window has closed gets its
+// closing email, even if nobody ever opens its page again.
+export async function sweepFundraiserEndedEmails(db: Db): Promise<void> {
+  if (!emailConfigured()) return;
+  const now = Date.now();
+  const rows = await db
+    .select()
+    .from(schema.fundraiserApplications)
+    .where(eq(schema.fundraiserApplications.status, "approved"));
+  for (const org of rows) {
+    if (org.expiresAt != null && now > org.expiresAt) {
+      await maybeSendFundraiserEndedEmail(db, org, now);
+    }
+  }
 }
 
 // The player's new-levels notify signup (email + when they signed
@@ -5128,10 +5177,11 @@ export const Actions = {
 
   getFundraiserAdmin: defineAction({
     description:
-      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
+      "Owner-only: lists every fundraiser application (pending first) for Vonya's approval view, with the automated-email log per application (welcome / ended: sent, failed, or not attempted) and whether email is configured at all. Requires the admin code she set in Owner settings; a wrong or unset code returns ok:false and no data.",
     request: z.object({ adminCode: z.string().min(1).max(64) }),
     response: z.object({
       ok: z.boolean(),
+      emailConfigured: z.boolean(),
       applications: z.array(
         z.object({
           id: z.number(),
@@ -5149,13 +5199,24 @@ export const Actions = {
           activatedAt: z.string().nullable(),
           expiresAt: z.string().nullable(),
           createdAt: z.string(),
+          emails: z.array(
+            z.object({
+              kind: z.string(),
+              status: z.string(),
+              recipient: z.string(),
+              error: z.string().nullable(),
+              createdAt: z.string(),
+              sentAt: z.string().nullable(),
+            }),
+          ),
         }),
       ),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      const configured = emailConfigured();
       if (!(await fundraiserAdminOk(db, args.adminCode))) {
-        return { ok: false, applications: [] };
+        return { ok: false, emailConfigured: configured, applications: [] };
       }
       const rows = await db
         .select()
@@ -5165,8 +5226,13 @@ export const Actions = {
         const rank = (s: string) => (s === "pending" ? 0 : s === "approved" ? 1 : 2);
         return rank(a.status) - rank(b.status) || b.id - a.id;
       });
+      const emailsByOrg = new Map<number, Awaited<ReturnType<typeof listFundraiserEmails>>>();
+      for (const a of sorted) {
+        emailsByOrg.set(a.id, await listFundraiserEmails(db, a.id));
+      }
       return {
         ok: true,
+        emailConfigured: configured,
         applications: sorted.map((a) => ({
           id: a.id,
           orgName: a.orgName,
@@ -5185,6 +5251,14 @@ export const Actions = {
           expiresAt:
             a.expiresAt != null ? new Date(a.expiresAt).toISOString() : null,
           createdAt: a.createdAt.toISOString(),
+          emails: (emailsByOrg.get(a.id) ?? []).map((e) => ({
+            kind: e.kind,
+            status: e.status,
+            recipient: e.recipient,
+            error: e.error,
+            createdAt: e.createdAt.toISOString(),
+            sentAt: e.sentAt ? e.sentAt.toISOString() : null,
+          })),
         })),
       };
     },
@@ -5192,7 +5266,7 @@ export const Actions = {
 
   reviewFundraiserApplication: defineAction({
     description:
-      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. Requires the admin code.",
+      "Owner-only: approves or declines a fundraiser application. Approval mints the organization's unique link slug and private dashboard token and starts its 10-day window right away; declining simply closes the application. When email is configured (EMAIL_API_KEY + EMAIL_FROM), approval also emails the organization its welcome message with both links, and the send is logged. Requires the admin code.",
     request: z.object({
       adminCode: z.string().min(1).max(64),
       applicationId: z.number().int().positive(),
@@ -5203,11 +5277,14 @@ export const Actions = {
       slug: z.string().nullable(),
       dashboardToken: z.string().nullable(),
       error: z.string().nullable(),
+      emailConfigured: z.boolean(),
+      emailSent: z.boolean(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      const configured = emailConfigured();
       if (!(await fundraiserAdminOk(db, args.adminCode))) {
-        return { ok: false, slug: null, dashboardToken: null, error: "That admin code didn't match." };
+        return { ok: false, slug: null, dashboardToken: null, error: "That admin code didn't match.", emailConfigured: configured, emailSent: false };
       }
       const rows = await db
         .select()
@@ -5216,7 +5293,7 @@ export const Actions = {
         .limit(1);
       const app = rows[0];
       if (!app) {
-        return { ok: false, slug: null, dashboardToken: null, error: "That application wasn't found." };
+        return { ok: false, slug: null, dashboardToken: null, error: "That application wasn't found.", emailConfigured: configured, emailSent: false };
       }
       if (args.decision === "decline") {
         await db
@@ -5224,7 +5301,7 @@ export const Actions = {
           .set({ status: "declined", updatedAt: new Date() })
           .where(eq(schema.fundraiserApplications.id, app.id));
         ctx.invalidateQueries();
-        return { ok: true, slug: null, dashboardToken: null, error: null };
+        return { ok: true, slug: null, dashboardToken: null, error: null, emailConfigured: configured, emailSent: false };
       }
       if (app.status === "approved" && app.slug) {
         return {
@@ -5232,6 +5309,8 @@ export const Actions = {
           slug: app.slug,
           dashboardToken: app.dashboardToken,
           error: null,
+          emailConfigured: configured,
+          emailSent: false,
         };
       }
       // Mint a unique slug from the organization name.
@@ -5255,8 +5334,24 @@ export const Actions = {
           updatedAt: new Date(),
         })
         .where(eq(schema.fundraiserApplications.id, app.id));
+      // The welcome email goes out on its own now (Vonya's ask:
+      // "Less manual for me"). A send failure never blocks the
+      // approval — the outcome is logged and reported back so the
+      // admin panel can tell her to send the links by hand instead.
+      let emailSent = false;
+      if (configured) {
+        const fresh = await db
+          .select()
+          .from(schema.fundraiserApplications)
+          .where(eq(schema.fundraiserApplications.id, app.id))
+          .limit(1);
+        if (fresh[0]) {
+          const outcome = await sendFundraiserWelcomeEmail(db, fresh[0]);
+          emailSent = outcome.sent;
+        }
+      }
       ctx.invalidateQueries();
-      return { ok: true, slug, dashboardToken, error: null };
+      return { ok: true, slug, dashboardToken, error: null, emailConfigured: configured, emailSent };
     },
   }),
 
@@ -5318,6 +5413,9 @@ export const Actions = {
       const status = fundraiserOrgStatus(org, now);
       if (status === "active") {
         await recordFundraiserVisit(db, org.id, args.playerKey);
+      }
+      if (status === "ended") {
+        await maybeSendFundraiserEndedEmail(db, org, now);
       }
       const have = await ensureSettings(db);
       const totals = await getFundraiserTotals(db, org.id);
@@ -5535,6 +5633,9 @@ export const Actions = {
       if (!org || org.status !== "approved") return empty;
       const now = Date.now();
       const status = fundraiserOrgStatus(org, now);
+      if (status === "ended") {
+        await maybeSendFundraiserEndedEmail(db, org, now);
+      }
       const totals = await getFundraiserTotals(db, org.id);
       const supporters = await getFundraiserSupporters(db, org.id, 25);
       return {

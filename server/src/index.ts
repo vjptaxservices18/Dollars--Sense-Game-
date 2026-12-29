@@ -15,7 +15,7 @@
 import { existsSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Actions } from "./actions";
+import { Actions, sweepFundraiserEndedEmails } from "./actions";
 import { getAccountByPlayerKey, loginAccount, registerAccount, verifyToken } from "./auth";
 import { makeCtx } from "./ctx";
 import "./db"; // opens the DB, runs migrations, seeds the shop links
@@ -170,6 +170,20 @@ async function handle(req: Request): Promise<Response> {
 
   return json({ error: "not found" }, 404);
 }
+
+// ---- Fundraiser closing-email sweep ---------------------------------------
+// Every 15 minutes (and once shortly after boot), any approved
+// fundraiser whose 10 days have run out gets its closing summary
+// email — even if nobody opens its page again. The send itself is
+// claimed in the database before it goes out, so it happens exactly
+// once per fundraiser; with email unconfigured this is a no-op.
+function runFundraiserEmailSweep(): void {
+  void sweepFundraiserEndedEmails(makeCtx().db()).catch((err) => {
+    console.error("[fundraiser-email] sweep failed:", err);
+  });
+}
+setTimeout(runFundraiserEmailSweep, 30_000);
+setInterval(runFundraiserEmailSweep, 15 * 60 * 1000);
 
 const server = Bun.serve({
   port: PORT,

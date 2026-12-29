@@ -18,3 +18,10 @@ services:
         sync: false
       - key: STRIPE_SECRET_KEY
         sync: false
+      # Fundraiser auto-email (welcome on approval + closing summary).
+      # Both must be set for email to send; unset = the game behaves
+      # as before and Vonya sends the org links by hand.
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false

@@ -218,6 +218,13 @@
       "when": 1797217454921,
       "tag": "0031_add_fundraisers",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1797303854921,
+      "tag": "0032_fundraiser_emails",
+      "breakpoints": true
     }
   ]
 }

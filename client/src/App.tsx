@@ -2967,6 +2967,16 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
         earns, and the more people learn money skills along the way.
       </p>
 
+      <p className="font-display mt-4 text-base font-bold">Share the right way 🤝</p>
+      <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+        Share your link with people you know who support your community — your
+        members, families, friends, and supporters. Please{" "}
+        <strong className="text-[var(--text)]">don&rsquo;t send it to strangers</strong>:
+        messaging people you don&rsquo;t know can run into privacy and anti-spam
+        laws. Texting or emailing your link is fine, as long as you have the
+        recipients&rsquo; permission first.
+      </p>
+
       <p className="font-display mt-4 text-base font-bold">
         How your fundraiser ends &amp; how you get paid
       </p>
@@ -3366,6 +3376,12 @@ function FundraiserOrgPage({
               Share this link with 10 more players — everything they spend counts
               for {data.orgName} too.
             </p>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Share the right way: send it to people you know — members,
+              families, friends, supporters — and only text or email folks who
+              have said it&rsquo;s okay. Please don&rsquo;t send it to strangers;
+              that can run into privacy and anti-spam laws.
+            </p>
             <p className="mt-2 break-all rounded-xl bg-[var(--bg)] px-3 py-2 text-sm select-all">{orgLink}</p>
             <button
               type="button"
@@ -3718,11 +3734,21 @@ function FundraiserAdmin() {
       }),
     onSuccess: (res) => {
       if (res.ok) {
-        setNote(
-          res.slug
-            ? `Approved! Their link is live for 10 days: ${window.location.origin}/?fund=${res.slug}`
-            : "Done.",
-        );
+        if (res.slug && res.emailSent) {
+          setNote(
+            `Approved! Their link is live for 10 days — and the welcome email with both links was sent to the organization for you. ✉️`,
+          );
+        } else if (res.slug && res.emailConfigured) {
+          setNote(
+            `Approved! Their link is live for 10 days: ${window.location.origin}/?fund=${res.slug} — but the welcome email didn't go through, so please send them the links below by hand.`,
+          );
+        } else if (res.slug) {
+          setNote(
+            `Approved! Their link is live for 10 days: ${window.location.origin}/?fund=${res.slug}`,
+          );
+        } else {
+          setNote("Done.");
+        }
       } else {
         setNote(res.error ?? "That didn't go through.");
       }
@@ -3746,11 +3772,20 @@ function FundraiserAdmin() {
     <section className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
       <h3 className="font-display text-lg font-bold">🤝 Fundraiser applications</h3>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        Approve an organization and its special link goes live for 10 days, with
-        a private dashboard link to send them. This view is protected by the
-        admin code in the settings above (the “Fundraiser admin code” field) —
-        set one there first if you haven&rsquo;t.
+        Approve an organization and its special link goes live for 10 days.
+        When email is set up, the organization is emailed its links
+        automatically — and again with its final summary when the fundraiser
+        ends. This view is protected by the admin code in the settings above
+        (the “Fundraiser admin code” field) — set one there first if you
+        haven&rsquo;t.
       </p>
+      {admin.data?.ok && !admin.data.emailConfigured && (
+        <p className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)]/50 px-3 py-2 text-sm font-semibold" role="status">
+          📧 Email is not set up yet — approvals won&rsquo;t email the
+          organization automatically. For now, send them their links manually
+          with the Copy buttons below.
+        </p>
+      )}
       {code.length === 0 || (admin.data && !admin.data.ok) ? (
         <form
           className="mt-3 flex flex-wrap gap-2"
@@ -3865,6 +3900,20 @@ function FundraiserAdmin() {
                         business days after.
                       </p>
                     )}
+                  </div>
+                )}
+                {a.emails.length > 0 && (
+                  <div className="mt-2 flex flex-col gap-0.5 text-sm text-[var(--dim)]">
+                    {a.emails.map((e) => (
+                      <p key={e.kind}>
+                        ✉️ {e.kind === "welcome" ? "Welcome email" : "Fundraiser-ended email"}{" "}
+                        {e.status === "sent"
+                          ? `sent to ${e.recipient}${e.sentAt ? ` · ${new Date(e.sentAt).toLocaleDateString()}` : ""}`
+                          : e.status === "failed"
+                            ? `didn't go through${e.error ? ` — ${e.error}` : ""}. Send the links by hand to be safe.`
+                            : "sending…"}
+                      </p>
+                    ))}
                   </div>
                 )}
               </div>
