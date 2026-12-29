@@ -2874,6 +2874,22 @@ function FundSecureNotice({ className = "" }: { className?: string }) {
   );
 }
 
+// Where-your-coins-live note (Vonya, Dec 29, 2026): a player's
+// account lives on the device/browser they play on, so buyers are
+// told — before they pay — to buy on the phone they'll keep using.
+// Shown in the Coin Shop and on the fundraiser org page, beside the
+// buy controls.
+const COINS_DEVICE_NOTE =
+  "Your coins live on this device and browser — buy and play on the phone you'll keep using.";
+
+function CoinsDeviceNote({ className = "" }: { className?: string }) {
+  return (
+    <p className={`leading-relaxed text-[var(--dim)] ${className}`}>
+      {COINS_DEVICE_NOTE}
+    </p>
+  );
+}
+
 function FundLegitLine({ className = "" }: { className?: string }) {
   return (
     <p className={`text-sm leading-relaxed text-[var(--dim)] ${className}`}>
@@ -3567,6 +3583,7 @@ function FundraiserOrgPage({
                 Coins land in your wallet as soon as your payment completes
                 (gift coins wait on the gift link for your friend).
               </p>
+              <CoinsDeviceNote className="mt-2 text-xs" />
             </section>
           )}
 
@@ -28841,6 +28858,7 @@ function ShopView({
         <p className="mt-1.5 text-sm font-bold text-[var(--text)]">
           🔞 Coin pack purchases are for adults 18 or older only.
         </p>
+        <CoinsDeviceNote className="mt-1 text-sm" />
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           {shop.coinPacks.map((pack) => (
             <div
