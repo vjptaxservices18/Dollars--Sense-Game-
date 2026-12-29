@@ -301,7 +301,7 @@ export async function sendFundraiserWelcomeEmail(
   const subject = `Welcome to your Dollars & Sense fundraiser, ${org.orgName}! 🎉`;
   const paragraphs = [
     `Hi ${org.contactName},`,
-    `Wonderful news — ${org.orgName} is approved! Your Dollars & Sense fundraiser is live, starting today. 🎉`,
+    `Wonderful news — ${org.orgName} is approved! Your Dollars & Sense fundraiser is live, starting today. 🎉 Welcome to Coins for a Cause!`,
     `🎮 Your fundraiser link — share this everywhere:\n${fundUrl}`,
     `📊 Your private dashboard — watch your totals grow any time:\n${dashboardUrl}`,
     [
@@ -337,7 +337,7 @@ export async function sendFundraiserEndedEmail(
   const subject = `Your fundraiser has ended — here's your summary, ${org.orgName} 🎉`;
   const paragraphs = [
     `Hi ${org.contactName},`,
-    `Your 10-day Dollars & Sense fundraiser for ${org.orgName} has ended — thank you for running it with us! 🎉`,
+    `Your 10-day Coins for a Cause fundraiser for ${org.orgName} has ended — thank you for running it with us! 🎉`,
     [
       "Your final summary:",
       `• Total raised through your link: ${money(totals.grossCents)}`,

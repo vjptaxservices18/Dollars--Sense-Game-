@@ -3099,8 +3099,12 @@ function FundraiserSection({ playerKey }: { playerKey: string }) {
   const labelCls = "block text-sm font-semibold";
 
   return (
-    <VaultFold title="🤝 Fundraisers" hint="Raise money for your organization">
-      <p className="font-display text-base font-bold">Why this fundraiser exists</p>
+    <VaultFold title="🤝 Coins for a Cause" hint="Raise money for your organization">
+      <p className="font-display text-xl font-black">Coins for a Cause</p>
+      <p className="mt-0.5 text-sm font-semibold text-[var(--accent)]">
+        The Dollars &amp; Sense Fundraiser by VJP Tax &amp; Financial Services
+      </p>
+      <p className="font-display mt-4 text-base font-bold">Why this fundraiser exists</p>
       <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
         Dollars &amp; Sense was created to teach financial literacy in a way
         that&rsquo;s fun, honest, and shame-free — how to set goals, save smart,
@@ -3489,6 +3493,9 @@ function FundraiserOrgPage({
             <h2 className="font-display mt-1 text-2xl font-black">{data.orgName}</h2>
             <p className="mt-1 text-sm font-semibold text-[var(--accent)]">
               Proudly brought to you by VJP Tax &amp; Financial Services
+            </p>
+            <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+              Part of Coins for a Cause — the Dollars &amp; Sense Fundraiser
             </p>
             <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
               Every coin purchased here teaches real money skills — and{" "}
