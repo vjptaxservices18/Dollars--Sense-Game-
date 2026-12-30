@@ -103,6 +103,18 @@ async function handle(req: Request): Promise<Response> {
 
   if (path === "/healthz") return json({ ok: true });
 
+  // Clean outreach URL (Dec 29, 2026): /apply is the shareable
+  // short link for the Coins for a Cause application. Redirect to
+  // the canonical /?apply arrival so the client has exactly one
+  // deep-link path to handle — the app's ?apply capture takes it
+  // from there (Vault fundraiser section open, form in view).
+  if ((path === "/apply" || path === "/apply/") && req.method === "GET") {
+    const target = new URL(url);
+    target.pathname = "/";
+    target.searchParams.set("apply", "");
+    return Response.redirect(target.toString(), 302);
+  }
+
   if (path === "/actions" && req.method === "POST") {
     let body: { action?: unknown; args?: unknown };
     try {
